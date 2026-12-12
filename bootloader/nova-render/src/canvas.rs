@@ -49,6 +49,160 @@ fn blend_px(d: u32, c: Rgb, alpha: u8) -> u32 {
     pack_rgb(Rgb(mix(c.0, (d >> 16) as u8, a), mix(c.1, (d >> 8) as u8, a), mix(c.2, d as u8, a)))
 }
 
+/// How a fill blends one colour at one alpha over spans of pixels.
+#[allow(clippy::large_enum_variant)] // one on the stack per fill
+enum Paint {
+    Skip,
+    Solid(u32),
+    /// Per pixel, for small fills.
+    Mix(Rgb, u8),
+    /// For large fills: every channel's result for each destination value (red, green, blue),
+    /// worked out once, so a pixel costs three lookups instead of three multiplies and divides.
+    /// The same results as [`blend_px`].
+    Table([[u8; 256]; 3]),
+}
+
+impl Paint {
+    /// `pixels` is about how many pixels will be painted, to choose the cheaper way.
+    fn new(c: Rgb, alpha: u8, pixels: usize) -> Paint {
+        match alpha {
+            0 => Paint::Skip,
+            // Same result as blending at 255, which gives the source colour exactly.
+            255 => Paint::Solid(pack_rgb(c)),
+            _ if pixels < 1024 => Paint::Mix(c, alpha),
+            _ => {
+                let mut t = [[0u8; 256]; 3];
+                for d in 0..256 {
+                    t[0][d] = mix(c.0, d as u8, alpha as u32);
+                    t[1][d] = mix(c.1, d as u8, alpha as u32);
+                    t[2][d] = mix(c.2, d as u8, alpha as u32);
+                }
+                Paint::Table(t)
+            }
+        }
+    }
+
+    fn span(&self, span: &mut [u32]) {
+        match self {
+            Paint::Skip => {}
+            Paint::Solid(v) => span.fill(*v),
+            Paint::Mix(c, a) => span.iter_mut().for_each(|p| *p = blend_px(*p, *c, *a)),
+            Paint::Table([r, g, b]) => span.iter_mut().for_each(|p| {
+                let d = *p;
+                *p = (r[(d >> 16) as u8 as usize] as u32) << 16 | (g[(d >> 8) as u8 as usize] as u32) << 8 | b[d as u8 as usize] as u32;
+            }),
+        }
+    }
+}
+
+/// One anti-aliased pixel at a rounded corner: blended with `cov` (0-1) of the fill's alpha.
+#[derive(Debug, Clone, Copy)]
+struct EdgePx {
+    x: i32,
+    cov: f32,
+    /// `cov` applied to the alpha the mask was made with.
+    alpha: u8,
+}
+
+/// The pixels of one row of a [`RoundMask`]: its edge pixels and the span `start..end` filled
+/// whole.
+#[derive(Debug, Clone)]
+struct MaskRow {
+    edges: Range<u32>,
+    start: i32,
+    end: i32,
+}
+
+/// Which pixels of a rounded rect are covered, and how much, on one canvas size and clip rect:
+/// the corner maths (floats, done in software on UEFI) worked out once, so a rect drawn every
+/// frame (a panel over a live background) costs no more than a plain fill. Made by
+/// [`RoundMask::new`], drawn by [`Canvas::fill_mask`].
+#[derive(Debug, Clone)]
+pub struct RoundMask {
+    rect: PxRect,
+    radius: u16,
+    /// The canvas's drawable area it was made for.
+    bounds: (i64, i64, i64, i64),
+    /// The alpha the edge pixels' `alpha` is worked out for.
+    alpha: u8,
+    y0: i32,
+    /// `None` when there is nothing to round: then `plain` (or nothing) is filled.
+    rows: Option<Vec<MaskRow>>,
+    plain: Option<PxRect>,
+    edges: Vec<EdgePx>,
+}
+
+impl RoundMask {
+    /// The rounded rect `r` with corner `radius` as [`Canvas::fill_round_rect_alpha`] draws it on
+    /// `canvas` (its size and current clip rect); edge alphas are worked out for opacity 255.
+    pub fn new(canvas: &Canvas, r: PxRect, radius: u16) -> RoundMask {
+        Self::with_alpha(canvas, r, radius, 255)
+    }
+
+    /// [`new`](Self::new) with edge alphas worked out for `alpha`, the one it will mostly be drawn with.
+    pub fn with_alpha(canvas: &Canvas, r: PxRect, radius: u16, alpha: u8) -> RoundMask {
+        let mut m = RoundMask { rect: r, radius, bounds: canvas.bounds(), alpha, y0: 0, rows: None, plain: None, edges: Vec::new() };
+        let Some((x0, x1, y0, y1)) = canvas.clip(r) else { return m };
+        let rad = (radius as i32).min(r.w / 2).min(r.h / 2);
+        if rad <= 0 {
+            m.plain = Some(r);
+            return m;
+        }
+        let a = alpha as f32;
+        let rf = rad as f32;
+        // Corner circle centres, relative to the rect's own origin.
+        let (left, right) = (rad as f32, (r.w - rad) as f32);
+        let (top, bottom) = (rad as f32, (r.h - rad) as f32);
+        // Squared distances from a corner centre at which a pixel is surely fully covered, or not at
+        // all: `sqrt` is far closer than this 1.5 px margin to the true root (see the tests), so the
+        // coverage formula would give exactly 1 or 0 there. Only the pixels between need `sqrt`.
+        let full = if rf > 1.5 { (rf - 1.5) * (rf - 1.5) } else { -1.0 };
+        let none = (rf + 1.5) * (rf + 1.5);
+        let px = |x: i32| (x as i64 - r.x as i64) as f32 + 0.5;
+        let mut rows = Vec::with_capacity((y1 - y0) as usize);
+        let edges = &mut m.edges;
+        // Coverage is 1 wherever dx or dy is 0: pixel centres are at least half a pixel inside the
+        // rect, so the distance to the nearest corner centre's axis is at most `rad - 0.5`.
+        for y in y0..y1 {
+            let py = (y as i64 - r.y as i64) as f32 + 0.5;
+            let cy = if py < top { top } else if py > bottom { bottom } else { py };
+            let dy = py - cy;
+            let first = edges.len() as u32;
+            if dy == 0.0 {
+                rows.push(MaskRow { edges: first..first, start: x0, end: x1 });
+                continue;
+            }
+            // `true` once the pixel at `px` (in a corner column, distance `dx` from its centre)
+            // is fully covered; before that it is blended by its coverage (nothing when none).
+            let mut corner = |x: i32, dx: f32| {
+                let d2 = dx * dx + dy * dy;
+                if d2 <= full {
+                    return true;
+                }
+                if d2 < none {
+                    let cov = (rf - sqrt(d2) + 0.5).clamp(0.0, 1.0);
+                    edges.push(EdgePx { x, cov, alpha: (a * cov + 0.5) as u8 });
+                }
+                false
+            };
+            // Coverage only grows from the rect's edges towards its middle (where dx is 0), so walk
+            // in from the left and from the right until it is full; everything between is filled.
+            let mut start = x0;
+            while start < x1 && px(start) < left && !corner(start, px(start) - left) {
+                start += 1;
+            }
+            let mut end = x1;
+            while end > start && px(end - 1) > right && !corner(end - 1, px(end - 1) - right) {
+                end -= 1;
+            }
+            rows.push(MaskRow { edges: first..edges.len() as u32, start, end });
+        }
+        m.y0 = y0;
+        m.rows = Some(rows);
+        m
+    }
+}
+
 /// Opacity 0-100 (as in the theme file) to 0-255.
 pub fn opacity_to_alpha(opacity: u8) -> u8 {
     ((opacity.min(100) as u32 * 255 + 50) / 100) as u8
@@ -140,15 +294,9 @@ impl Canvas {
     }
 
     /// Blends `c` with `alpha` over pixels `x0..x1` of row `y`, which must already be clipped.
-    fn fill_span(&mut self, y: i32, x0: i32, x1: i32, c: Rgb, alpha: u8) {
+    fn fill_span(&mut self, y: i32, x0: i32, x1: i32, paint: &Paint) {
         let row = y as usize * self.width as usize;
-        let span = &mut self.pixels[row + x0 as usize..row + x1 as usize];
-        match alpha {
-            0 => {}
-            // Same result as blending at 255, which gives the source colour exactly.
-            255 => span.fill(pack_rgb(c)),
-            _ => span.iter_mut().for_each(|p| *p = blend_px(*p, c, alpha)),
-        }
+        paint.span(&mut self.pixels[row + x0 as usize..row + x1 as usize]);
     }
 
     /// The current clip rect.
@@ -164,8 +312,9 @@ impl Canvas {
     /// Fills `r` with `c` blended with `a` 0-255.
     pub fn fill_rect_alpha(&mut self, r: PxRect, c: Rgb, a: u8) {
         let Some((x0, x1, y0, y1)) = self.clip(r) else { return };
+        let paint = Paint::new(c, a, (x1 - x0) as usize * (y1 - y0) as usize);
         for y in y0..y1 {
-            self.fill_span(y, x0, x1, c, a);
+            self.fill_span(y, x0, x1, &paint);
         }
     }
 
@@ -176,60 +325,41 @@ impl Canvas {
 
     /// Like [`fill_round_rect`](Self::fill_round_rect) with `alpha` 0-255.
     pub fn fill_round_rect_alpha(&mut self, r: PxRect, radius: u16, c: Rgb, alpha: u8) {
-        let Some((x0, x1, y0, y1)) = self.clip(r) else { return };
+        if alpha == 0 || self.clip(r).is_none() {
+            return;
+        }
+        let mask = RoundMask::new(self, r, radius);
+        self.fill_mask(&mask, c, alpha);
+    }
+
+    /// Fills the rounded rect `mask` was made for with `c` at `alpha` 0-255, exactly as
+    /// [`fill_round_rect_alpha`](Self::fill_round_rect_alpha) does, with integers only (and a
+    /// float multiply per edge pixel when `alpha` is not the one the mask was made with). A mask
+    /// made for another canvas size or clip rect is made anew.
+    pub fn fill_mask(&mut self, mask: &RoundMask, c: Rgb, alpha: u8) {
         if alpha == 0 {
             return;
         }
-        let a = alpha as f32;
-        let rad = (radius as i32).min(r.w / 2).min(r.h / 2);
-        if rad <= 0 {
-            return self.fill_rect_alpha(r, c, alpha);
+        if mask.bounds != self.bounds() {
+            let fresh = RoundMask::new(self, mask.rect, mask.radius);
+            return self.fill_mask(&fresh, c, alpha);
         }
-        let rf = rad as f32;
-        // Corner circle centres, relative to the rect's own origin.
-        let (left, right) = (rad as f32, (r.w - rad) as f32);
-        let (top, bottom) = (rad as f32, (r.h - rad) as f32);
-        // Squared distances from a corner centre at which a pixel is surely fully covered, or not at
-        // all: `sqrt` is far closer than this 1.5 px margin to the true root (see the tests), so the
-        // coverage formula would give exactly 1 or 0 there. Only the pixels between need `sqrt`.
-        let full = if rf > 1.5 { (rf - 1.5) * (rf - 1.5) } else { -1.0 };
-        let none = (rf + 1.5) * (rf + 1.5);
-        let px = |x: i32| (x as i64 - r.x as i64) as f32 + 0.5;
-        // Coverage is 1 wherever dx or dy is 0: pixel centres are at least half a pixel inside the
-        // rect, so the distance to the nearest corner centre's axis is at most `rad - 0.5`.
-        for y in y0..y1 {
-            let py = (y as i64 - r.y as i64) as f32 + 0.5;
-            let cy = if py < top { top } else if py > bottom { bottom } else { py };
-            let dy = py - cy;
-            if dy == 0.0 {
-                self.fill_span(y, x0, x1, c, alpha);
-                continue;
+        let Some(rows) = &mask.rows else {
+            if let Some(r) = mask.plain {
+                self.fill_rect_alpha(r, c, alpha);
             }
-            // `true` once the pixel at `px` (in a corner column, distance `dx` from its centre)
-            // is fully covered; before that it is blended by its coverage (nothing when none).
-            let corner = |canvas: &mut Canvas, x: i32, dx: f32| {
-                let d2 = dx * dx + dy * dy;
-                if d2 <= full {
-                    return true;
-                }
-                if d2 < none {
-                    let cov = (rf - sqrt(d2) + 0.5).clamp(0.0, 1.0);
-                    canvas.blend(x, y, c, (a * cov + 0.5) as u8);
-                }
-                false
-            };
-            // Coverage only grows from the rect's edges towards its middle (where dx is 0), so walk
-            // in from the left and from the right until it is full; everything between is filled.
-            let mut start = x0;
-            while start < x1 && px(start) < left && !corner(self, start, px(start) - left) {
-                start += 1;
+            return;
+        };
+        let area: usize = rows.iter().map(|r| (r.end - r.start).max(0) as usize).sum();
+        let paint = Paint::new(c, alpha, area);
+        let a = alpha as f32;
+        for (y, row) in (mask.y0..).zip(rows) {
+            for e in &mask.edges[row.edges.start as usize..row.edges.end as usize] {
+                let ea = if alpha == mask.alpha { e.alpha } else { (a * e.cov + 0.5) as u8 };
+                self.blend(e.x, y, c, ea);
             }
-            let mut end = x1;
-            while end > start && px(end - 1) > right && !corner(self, end - 1, px(end - 1) - right) {
-                end -= 1;
-            }
-            if end > start {
-                self.fill_span(y, start, end, c, alpha);
+            if row.end > row.start {
+                self.fill_span(y, row.start, row.end, &paint);
             }
         }
     }

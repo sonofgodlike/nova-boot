@@ -2,7 +2,7 @@
 
 use crate::anim::{alpha, lerp, Pose, ONE};
 use crate::assets::{draw_image_alpha, scale_into, Assets, Image};
-use crate::canvas::{opacity_to_alpha, Canvas, PxRect};
+use crate::canvas::{opacity_to_alpha, Canvas, PxRect, RoundMask};
 use crate::layout::{place, rect_px, resolve};
 use crate::motion::{Animation, EntranceStyle, ExitStyle, HighlightStyle};
 use crate::text::{draw_text_alpha, fit_text, measure};
@@ -38,7 +38,12 @@ pub struct Frame {
     /// The background with the menu panel drawn on it, and where and how the panel was drawn.
     /// Used while the theme being rendered still has that panel in that place; the app keeps a
     /// frame while the menu is moved, and then the panel is drawn every frame instead.
+    /// Not made when the background is live (an animated image or an effect): then the panel
+    /// is drawn every frame anyway.
     with_panel: Option<(PxRect, Box_, Canvas)>,
+    /// The panel's rounded corners worked out once, where and how they were worked out, so a
+    /// panel drawn every frame costs no more than a plain fill.
+    panel_mask: Option<(PxRect, Box_, RoundMask)>,
 }
 
 fn to_i32(v: i64) -> i32 {
@@ -66,15 +71,22 @@ impl Frame {
         };
         let all = rect(0, 0, w as i64, h as i64);
         background.fill_rect(all, Rgb(0, 0, 0), bg.dim);
+        let menu = rect_px(&theme.menu.rect, w, h);
+        let panel_mask = theme.menu.panel.as_ref().map(|p| {
+            background.set_clip(Some(menu));
+            let mask = RoundMask::with_alpha(&background, menu, p.radius, opacity_to_alpha(p.opacity));
+            background.set_clip(None);
+            (menu, p.clone(), mask)
+        });
+        let live = bg.effect.is_some() || bg.image.as_deref().is_some_and(|name| assets.clip(name).is_some());
         // The panel is the first thing drawn over the background and does not change with the
         // selection, so drawing it here gives the same pixels as drawing it every frame.
-        let with_panel = theme.menu.panel.as_ref().map(|p| {
-            let menu = rect_px(&theme.menu.rect, w, h);
+        let with_panel = panel_mask.as_ref().filter(|_| !live).map(|(menu, p, mask)| {
             let mut c = background.clone();
-            draw_panel(&mut c, menu, p, 255);
-            (menu, p.clone(), c)
+            draw_panel(&mut c, *menu, p, 255, Some(mask));
+            (*menu, p.clone(), c)
         });
-        Frame { background, with_panel }
+        Frame { background, with_panel, panel_mask }
     }
 
     /// Draws the whole screen into `out`, which is resized to the frame's size.
@@ -87,9 +99,10 @@ impl Frame {
         // A live background changes under the panel, and a fading panel differs from the baked
         // one: then the panel is drawn every frame.
         let still = clip.is_none() && bg.effect.is_none() && motion.chrome() == 255;
-        let baked = self.with_panel.as_ref().filter(|(menu, panel, _)| {
-            still && theme.menu.panel.as_ref() == Some(panel) && rect_px(&theme.menu.rect, w, h) == *menu
-        });
+        // The panel as worked out in `new`, while the theme still has it there.
+        let same_panel = |menu: &PxRect, panel: &Box_| theme.menu.panel.as_ref() == Some(panel) && rect_px(&theme.menu.rect, w, h) == *menu;
+        let baked = self.with_panel.as_ref().filter(|(menu, panel, _)| still && same_panel(menu, panel));
+        let mask = self.panel_mask.as_ref().filter(|(menu, panel, _)| same_panel(menu, panel)).map(|(_, _, m)| m);
         out.width = w;
         out.height = h;
         out.pixels.clear();
@@ -105,7 +118,7 @@ impl Frame {
         }
         out.set_clip(None);
 
-        let chosen = draw_menu(out, theme, assets, view, baked.is_some(), &motion);
+        let chosen = draw_menu(out, theme, assets, view, baked.is_some(), mask, &motion);
         let chrome = motion.chrome();
         let with_time = |text: &str| match view.clock {
             _ if !text.contains("{time}") => text.to_string(),
@@ -224,21 +237,27 @@ fn draw_highlight(out: &mut Canvas, style: HighlightStyle, r: PxRect, hl: &Box_,
     }
 }
 
-/// The menu panel over the whole menu rect `menu`, clipped to it.
-fn draw_panel(out: &mut Canvas, menu: PxRect, p: &Box_, a: u8) {
+/// The menu panel over the whole menu rect `menu`, clipped to it, faded by `a`; with `mask`, the
+/// panel's corners as [`Frame::new`] worked them out.
+fn draw_panel(out: &mut Canvas, menu: PxRect, p: &Box_, a: u8, mask: Option<&RoundMask>) {
     out.set_clip(Some(menu));
-    out.fill_round_rect_alpha(menu, p.radius, p.color, fade(opacity_to_alpha(p.opacity), a));
+    let alpha = fade(opacity_to_alpha(p.opacity), a);
+    match mask {
+        Some(m) => out.fill_mask(m, p.color, alpha),
+        None => out.fill_round_rect_alpha(menu, p.radius, p.color, alpha),
+    }
     out.set_clip(None);
 }
 
-/// Panel (unless `panel_drawn`, as [`Frame::new`] drew it), highlight, icons and titles, all
+/// Panel (unless `panel_drawn`, as [`Frame::new`] drew it; with `mask` when it has the panel's
+/// corners), highlight, icons and titles, all
 /// clipped to the menu rect, as `motion` has them. Returns where the selected item's icon was
 /// drawn, for the zoom exit.
-fn draw_menu<'a>(out: &mut Canvas, theme: &Theme, assets: &'a Assets, view: &MenuView, panel_drawn: bool, motion: &Motion) -> Option<(PxRect, &'a Image)> {
+fn draw_menu<'a>(out: &mut Canvas, theme: &Theme, assets: &'a Assets, view: &MenuView, panel_drawn: bool, mask: Option<&RoundMask>, motion: &Motion) -> Option<(PxRect, &'a Image)> {
     let m = &theme.menu;
     let menu = rect_px(&m.rect, out.width, out.height);
     if let Some(p) = m.panel.as_ref().filter(|_| !panel_drawn) {
-        draw_panel(out, menu, p, motion.chrome());
+        draw_panel(out, menu, p, motion.chrome(), mask);
     }
     let area = inset(menu, m.panel.as_ref().map_or(0, |p| p.padding));
     let count = view.entries.len();
@@ -1091,6 +1110,21 @@ mod tests {
             }
             println!("heavy {effect}: {:.2} ms per frame", start.elapsed().as_secs_f64() * 1000.0 / frames as f64);
         }
+        // The heavy panel alone (1024x680, radius 300, half transparent): corners worked out on
+        // every draw, as every frame did before, against the mask worked out once.
+        let mut c = Canvas::new(1280, 800, Rgb(40, 50, 60));
+        let r = PxRect { x: 128, y: 80, w: 1024, h: 680 };
+        let time = |c: &mut Canvas, f: &dyn Fn(&mut Canvas)| {
+            let start = std::time::Instant::now();
+            for _ in 0..60 {
+                f(c);
+            }
+            start.elapsed().as_secs_f64() * 1000.0 / 60.0
+        };
+        let fresh = time(&mut c, &|c| c.fill_mask(&RoundMask::new(c, r, 300), Rgb(0, 0, 0), 128));
+        let mask = RoundMask::with_alpha(&c, r, 300, 128);
+        let kept = time(&mut c, &|c| c.fill_mask(&mask, Rgb(0, 0, 0), 128));
+        println!("heavy panel: {fresh:.2} ms with its corners worked out, {kept:.2} ms with the mask");
     }
 
     #[test]
