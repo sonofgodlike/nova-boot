@@ -64,6 +64,63 @@ If the theme cannot be used, you get the plain text menu with a line `Theme not 
 A missing icon or background does not stop the theme. While a theme is shown, problems are
 only written to the serial port, not the screen.
 
+## Animations and live backgrounds in theme.json
+
+Every setting is optional; leaving it out keeps the default, and the defaults are "off", so a
+theme without them looks still. Times are in milliseconds. An easing is one of `linear`, `ease`,
+`ease-in`, `ease-out`, `ease-in-out`, `ease-in-cubic`, `ease-out-cubic`, `ease-out-quint`,
+`ease-out-back` (overshoots a little), or `"cubic-bezier(x1,y1,x2,y2)"` with x from 0 to 1 and y
+from -2 to 3.
+
+| Setting | Allowed | Default | What it does |
+|---|---|---|---|
+| `animation.speed` | 25-400 | 100 | Percent; 200 plays every animation, the effect and an animated background twice as fast |
+| `animation.entrance.style` | `none`, `fade`, `rise`, `slide` | `none` | How the menu appears: fade in, fade in moving up, fade in moving right |
+| `animation.entrance.duration_ms` | 0-10000 | 320 | Length for one item |
+| `animation.entrance.stagger_ms` | 0-1000 | 45 | Delay between one item starting and the next |
+| `animation.entrance.distance` | 0-1000 | 24 | Pixels moved by `rise` and `slide` |
+| `animation.entrance.easing` | easing | `ease-out-cubic` | |
+| `animation.highlight.duration_ms` | 0-10000 | 0 | Highlight glides to the new item; 0 jumps |
+| `animation.highlight.easing` | easing | `ease-out-cubic` | |
+| `animation.selected.icon_scale` | 100-200 | 100 | Percent the selected item's icon grows to |
+| `animation.selected.duration_ms` | 0-10000 | 160 | How long the icon takes to grow |
+| `animation.selected.easing` | easing | `ease-out-cubic` | |
+| `animation.idle.style` | `none`, `breathe` | `none` | The highlight's opacity slowly swells and fades |
+| `animation.idle.period_ms` | 200-65535 | 2400 | One full breath |
+| `animation.idle.amount` | 0-100 | 25 | Percent of opacity taken away at the faintest |
+| `animation.exit.style` | `none`, `fade`, `zoom` | `none` | When an entry starts: the screen fades to black; `zoom` also grows the chosen icon |
+| `animation.exit.duration_ms` | 0-10000 | 350 | |
+| `animation.exit.easing` | easing | `ease-in-cubic` | |
+| `background.effect` | object or left out | left out | A moving background, see below |
+| `background.effect.kind` | `gradient`, `starfield`, `matrix`, `snow` | (required) | `gradient` replaces the image with a drifting blend of the colours; the others draw over the image |
+| `background.effect.speed` | 25-400 | 100 | Percent |
+| `background.effect.density` | 1-100 | 50 | How many stars, flakes or columns |
+| `background.effect.colors` | up to 4 `"#rrggbb"` | `[]` | Empty uses the effect's own colours |
+| `background.effect.seed` | 0-4294967295 | 0 | Another number gives another pattern |
+| `background.image` | a PNG, JPEG or animated PNG | - | An animated PNG plays in a loop (the builder converts GIFs); at most 192 MB of decoded frames |
+| `menu.highlight_style` | `fill`, `outline`, `underline`, `bar` | `fill` | Box, 2 px border, 3 px line under, 4 px bar at the left |
+| `menu.layout` | `list`, `row`, `grid` | - | `grid`: rows of `menu.columns` items, icon above title |
+| `menu.columns` | 1-16 | 4 | Items per row in `grid` |
+| text `"{time}"` | in title, countdown or hint text | - | Replaced by the firmware clock as `HH:MM` (left empty if the PC cannot say) |
+
+Example:
+
+```json
+"animation": {
+  "entrance": { "style": "rise", "duration_ms": 400, "stagger_ms": 60 },
+  "highlight": { "duration_ms": 200, "easing": "ease-in-out" },
+  "idle": { "style": "breathe" },
+  "exit": { "style": "fade" }
+},
+"background": { "image": "bg.png", "fit": "fill", "color": "#101418", "dim": 20,
+                "effect": { "kind": "starfield", "density": 40 } }
+```
+
+Any key ends an entrance or exit at once. While something moves, Nova Boot draws about 30
+frames a second and writes the average frame time to the serial port every 2 seconds. A moving
+background, an animated image or `breathe` keeps drawing all the time; on slow graphics they
+may stutter, but the menu and countdown keep working.
+
 ## Escape hatch: hold a key
 
 Hold or tap any key while the PC starts, until the menu appears. Nova Boot skips the theme and
@@ -91,7 +148,7 @@ Build it with `cargo build -p probe --release --target x86_64-unknown-uefi`.
 | `nova-core` | config, menu and kernel command line logic |
 | `nova-boot` | the bootloader |
 | `nova-render` | theme renderer, also used by the theme builder |
-| `nova-render-cli` | draws a theme to a PPM image on the PC |
+| `nova-render-cli` | draws a theme to a PPM image on the PC; `--time`, `--from`, `--since-select`, `--exit` and `--clock HH:MM` pick an animation moment |
 | `probe` | the hardware probe |
 | `fake-os` | stand-in operating system for tests |
 
