@@ -7,7 +7,7 @@
 use crate::clip::Clip;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 use zune_core::bytestream::ZCursor;
 use zune_core::colorspace::ColorSpace;
 use zune_core::options::DecoderOptions;
@@ -30,10 +30,18 @@ pub struct Video {
     /// The frame last decoded, held as a one-frame clip so it draws like one.
     shown: RefCell<(usize, Clip)>,
     rgb: RefCell<Vec<u8>>,
+    /// The dimming (0-100) the shown frame was made with.
+    dim: Cell<u8>,
 }
 
 fn u32_at(data: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes(data.get(at..at.checked_add(4)?)?.try_into().ok()?))
+}
+
+/// What each channel value becomes under `dim` percent of black, as `Canvas::fill_rect` blends it.
+fn dim_table(dim: u8) -> [u8; 256] {
+    let keep = 255 - crate::canvas::opacity_to_alpha(dim) as u32;
+    core::array::from_fn(|v| ((v as u32 * keep + 127) / 255) as u8)
 }
 
 impl Video {
@@ -80,7 +88,7 @@ impl Video {
         first.resize(pixels, 0u32);
         rgb.resize(pixels * 3, 0u8);
         let clip = Clip { width, height, frames: alloc::vec![first], delays_ms: alloc::vec![delay_ms] };
-        let video = Video { width, height, delay_ms, data, frames, shown: RefCell::new((usize::MAX, clip)), rgb: RefCell::new(rgb) };
+        let video = Video { width, height, delay_ms, data, frames, shown: RefCell::new((usize::MAX, clip)), rgb: RefCell::new(rgb), dim: Cell::new(0) };
         if !video.decode(0) {
             return bad("the video's first frame is damaged");
         }
@@ -104,18 +112,23 @@ impl Video {
         }
         let mut shown = self.shown.borrow_mut();
         shown.0 = index;
+        // Dimmed here, on the video's own pixels, which are far fewer than the screen's.
+        let dim = dim_table(self.dim.get());
         for (out, p) in shown.1.frames[0].iter_mut().zip(rgb.chunks_exact(3)) {
-            *out = (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32;
+            *out = (dim[p[0] as usize] as u32) << 16 | (dim[p[1] as usize] as u32) << 8 | dim[p[2] as usize] as u32;
         }
         true
     }
 
-    /// The frame showing at `time_ms`, looping, as a one-frame clip.
-    pub fn with_frame<R>(&self, time_ms: u32, f: impl FnOnce(&Clip) -> R) -> R {
+    /// The frame showing at `time_ms`, looping, dimmed by `dim` percent, as a one-frame clip.
+    pub fn with_frame<R>(&self, time_ms: u32, dim: u8, f: impl FnOnce(&Clip) -> R) -> R {
         let total = self.frames.len() as u64 * self.delay_ms as u64;
         let index = ((time_ms as u64 % total) / self.delay_ms as u64) as usize;
+        let redim = self.dim.replace(dim) != dim;
         let last = self.shown.borrow().0;
-        if last != index {
+        if redim {
+            self.decode(index);
+        } else if last != index {
             // A repeated frame is already on show.
             if self.frames.get(last) == self.frames.get(index) {
                 self.shown.borrow_mut().0 = index;

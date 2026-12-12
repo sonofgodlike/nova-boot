@@ -339,15 +339,19 @@ fn stem(name: &str) -> &str {
 /// A new theme in the empty working folder `work`: the default theme over a copy of `background`,
 /// with the bundled font and its licence from `resources`.
 pub fn create_theme(work: &Path, background: &Path, resources: &Path) -> Result<NewTheme, String> {
+    // A video is converted by the window, which adds it once the theme is open.
+    let video = has_extension(background, VIDEO_EXTENSIONS);
     // Check (and for a GIF, convert) the image before making anything.
-    prepare(background, "background")?;
+    if !video {
+        prepare(background, "background")?;
+    }
     std::fs::create_dir_all(work).map_err(|e| format!("cannot create the working folder {}: {e}", display(work)))?;
     for f in [DEFAULT_FONT_FILE, LICENCE] {
         std::fs::copy(resources.join(f), work.join(f)).map_err(|e| format!("cannot copy the app's {f}: {e}"))?;
     }
-    let added = add_to(work, background, "background")?;
+    let image = if video { Value::Null } else { Value::from(add_to(work, background, "background")?.file) };
     let mut theme: Value = serde_json::from_str(DEFAULT_THEME).expect("the default theme is valid JSON");
-    theme["background"]["image"] = Value::from(added.file);
+    theme["background"]["image"] = image;
     let theme_json = format!("{}\n", serde_json::to_string_pretty(&theme).expect("JSON values serialise"));
     write_replacing(&work.join(THEME_FILE), theme_json.as_bytes())?;
     Ok(NewTheme { dir: display(work), theme_json })

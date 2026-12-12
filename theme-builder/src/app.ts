@@ -182,6 +182,7 @@ async function newTheme(): Promise<void> {
   const t = await invoke<NewTheme>("new_theme", { background });
   showEditor(withDefaults(JSON.parse(t.themeJson) as Theme), t.dir, "New theme", null);
   say("New theme. Save it to choose the folder it lives in.");
+  if (isVideo(background) && session) await setVideoBackground(session, background);
 }
 
 async function openTheme(): Promise<void> {

@@ -110,8 +110,7 @@ impl Frame {
         out.set_clip(None);
         let all = rect(0, 0, w as i64, h as i64);
         if let Some(name) = moving {
-            assets.draw_moving(out, name, time, bg.fit, bg.color);
-            out.fill_rect(all, Rgb(0, 0, 0), bg.dim);
+            assets.draw_moving(out, name, time, bg.fit, bg.color, bg.dim);
         }
         if let Some(effect) = &bg.effect {
             crate::effects::draw_effect(out, effect, time, assets, &theme.menu.font);

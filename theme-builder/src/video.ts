@@ -58,24 +58,49 @@ export async function convertVideo(file: Blob, progress: (message: string) => vo
     if (!context) throw new Error("The video could not be converted.");
     const count = Math.max(1, Math.floor((Math.min(length, MAX_SECONDS) * 1000) / DELAY_MS));
 
-    for (const [step, { w, h, quality }] of STEPS.entries()) {
+    /** Frame `i` as a JPEG at one step's size and quality. */
+    const grab = async (i: number, { w, h, quality }: (typeof STEPS)[number]): Promise<Uint8Array> => {
       const scale = Math.min(1, w / video.videoWidth, h / video.videoHeight);
-      canvas.width = Math.max(2, Math.round((video.videoWidth * scale) / 2) * 2);
-      canvas.height = Math.max(2, Math.round((video.videoHeight * scale) / 2) * 2);
+      const width = Math.max(2, Math.round((video.videoWidth * scale) / 2) * 2);
+      const height = Math.max(2, Math.round((video.videoHeight * scale) / 2) * 2);
+      if (canvas.width !== width || canvas.height !== height) {
+        canvas.width = width;
+        canvas.height = height;
+      }
+      const seeked = once(video, "seeked");
+      video.currentTime = ((i + 0.5) * DELAY_MS) / 1000;
+      await seeked;
+      context.drawImage(video, 0, 0, width, height);
+      const blob = await new Promise<Blob | null>((r) => canvas.toBlob(r, "image/jpeg", quality));
+      if (!blob) throw new Error("The video could not be converted.");
+      return new Uint8Array(await blob.arrayBuffer());
+    };
+    const equal = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((byte, at) => byte === b[at]);
+
+    // Guess the step from a few frames, so a big video is not converted over and over.
+    progress("Checking the video's size…");
+    let first = 0;
+    for (; first < STEPS.length - 1; first++) {
+      let bytes = 0;
+      const samples = Math.min(8, Math.floor(count / 2));
+      for (let n = 0; n < samples; n++) {
+        const i = Math.floor((n * count) / samples);
+        const one = await grab(i, STEPS[first]);
+        const two = await grab(i + 1, STEPS[first]);
+        bytes += one.length + (equal(one, two) ? 0 : two.length);
+      }
+      if (samples === 0 || (bytes / (samples * 2)) * count <= MAX_BYTES * 0.95) break;
+    }
+
+    for (let step = first; step < STEPS.length; step++) {
       const frames: Uint8Array[] = [];
-      let previous = new Uint8Array(0);
+      let previous: Uint8Array = new Uint8Array(0);
       let total = 20;
       let fits = true;
       for (let i = 0; i < count && fits; i++) {
-        const seeked = once(video, "seeked");
-        video.currentTime = ((i + 0.5) * DELAY_MS) / 1000;
-        await seeked;
-        context.drawImage(video, 0, 0, canvas.width, canvas.height);
-        const blob = await new Promise<Blob | null>((r) => canvas.toBlob(r, "image/jpeg", quality));
-        if (!blob) throw new Error("The video could not be converted.");
-        const jpeg = new Uint8Array(await blob.arrayBuffer());
+        const jpeg = await grab(i, STEPS[step]);
         // A video slower than 60 frames a second repeats frames: those are stored empty.
-        const same = i > 0 && jpeg.length === previous.length && jpeg.every((byte, at) => byte === previous[at]);
+        const same = i > 0 && equal(jpeg, previous);
         const frame = same ? new Uint8Array(0) : jpeg;
         previous = jpeg;
         frames.push(frame);

@@ -179,12 +179,18 @@ impl Assets {
         self.clips.contains_key(name) || self.videos.contains_key(name)
     }
 
-    /// Draws the moving background `name` as it looks at `time_ms`.
-    pub fn draw_moving(&self, out: &mut crate::canvas::Canvas, name: &str, time_ms: u32, fit: Fit, fallback: Rgb) {
+    /// Draws the moving background `name` as it looks at `time_ms`, dimmed by `dim` percent.
+    pub fn draw_moving(&self, out: &mut crate::canvas::Canvas, name: &str, time_ms: u32, fit: Fit, fallback: Rgb, dim: u8) {
         if let Some(clip) = self.clips.get(name) {
             crate::clip::draw_clip(out, clip, time_ms, fit, fallback);
+            let all = crate::canvas::PxRect { x: 0, y: 0, w: out.width as i32, h: out.height as i32 };
+            out.fill_rect(all, Rgb(0, 0, 0), dim);
         } else if let Some(video) = self.videos.get(name) {
-            video.with_frame(time_ms, |frame| crate::clip::draw_clip(out, frame, 0, fit, fallback));
+            // The frame comes dimmed; the colour around it is dimmed to match.
+            let keep = 255 - crate::canvas::opacity_to_alpha(dim) as u32;
+            let dimmed = |v: u8| ((v as u32 * keep + 127) / 255) as u8;
+            let around = Rgb(dimmed(fallback.0), dimmed(fallback.1), dimmed(fallback.2));
+            video.with_frame(time_ms, dim, |frame| crate::clip::draw_clip(out, frame, 0, fit, around));
         }
     }
 
