@@ -7,6 +7,7 @@ pub mod canvas;
 pub mod layout;
 pub mod assets;
 pub mod clip;
+pub mod video;
 pub mod text;
 pub mod anim;
 pub mod effects;

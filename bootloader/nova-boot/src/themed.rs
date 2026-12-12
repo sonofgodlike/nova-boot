@@ -44,7 +44,9 @@ pub fn try_load(own: Handle) -> Result<(Theme, Assets, Vec<Problem>), String> {
     let theme = parse_theme(&text).map_err(|p| format!("theme.json is not valid: {}", describe(&p)))?;
     // nova-render checks each kind's own limit; nothing bigger than the larger one is read.
     let max = MAX_IMAGE_BYTES.max(MAX_FONT_BYTES) as u64;
-    let read = |name: &str| match fs::read_limited(own, &file_path(name), max) {
+    let video = nova_render::video::MAX_VIDEO_BYTES as u64;
+    let background = theme.background.image.clone();
+    let read = |name: &str| match fs::read_limited(own, &file_path(name), if background.as_deref() == Some(name) { max.max(video) } else { max }) {
         Ok(bytes) => Ok(bytes),
         Err(fs::ReadError::TooBig { size, .. }) => Err(Unread::TooBig(size)),
         Err(fs::ReadError::Failed(_)) => Err(Unread::Missing),
@@ -140,7 +142,7 @@ impl Screen {
         let view = MenuView { entries: &entries, selected: 0, countdown: None, pose: None, clock: None };
         frame.render(&theme, &assets, &view, &mut out);
         let prepare_us = clock.now_us().saturating_sub(start);
-        let clip = theme.background.image.as_deref().is_some_and(|name| assets.clip(name).is_some());
+        let clip = theme.background.image.as_deref().is_some_and(|name| assets.moves(name));
         let now = clock.now_ms();
         Screen {
             theme,

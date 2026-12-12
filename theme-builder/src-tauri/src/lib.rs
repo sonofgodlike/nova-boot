@@ -27,6 +27,7 @@ pub fn run() {
             files::new_theme,
             files::open_theme,
             files::add_file,
+            files::add_video,
             files::save_theme,
             files::export_theme,
         ])

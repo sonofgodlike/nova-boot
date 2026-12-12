@@ -2,6 +2,7 @@
 
 use crate::canvas::{Canvas, PxRect};
 use crate::clip::Clip;
+use crate::video::Video;
 use crate::text::MAX_GLYPH_EM;
 use crate::theme::{Fit, Problem, Rgb, Theme, MAX_FONT_BYTES, MAX_IMAGE_BYTES, MAX_IMAGE_H, MAX_IMAGE_W, MAX_TEXT};
 use alloc::collections::BTreeMap;
@@ -28,6 +29,8 @@ pub struct Assets {
     images: BTreeMap<String, Image>,
     /// The background image's frames when it is animated.
     clips: BTreeMap<String, Clip>,
+    /// The background when it is a video.
+    videos: BTreeMap<String, Video>,
     /// Glyphs already rasterised, so each frame does not rasterise them again.
     glyphs: RefCell<GlyphCache>,
 }
@@ -68,7 +71,7 @@ impl Assets {
 
     /// [`load`](Self::load) with a reader that can also say a file was too big to read.
     pub fn load_checked(theme: &Theme, read: &dyn Fn(&str) -> Result<Vec<u8>, Unread>) -> (Assets, Vec<Problem>) {
-        let mut assets = Assets { fonts: BTreeMap::new(), images: BTreeMap::new(), clips: BTreeMap::new(), glyphs: RefCell::default() };
+        let mut assets = Assets { fonts: BTreeMap::new(), images: BTreeMap::new(), clips: BTreeMap::new(), videos: BTreeMap::new(), glyphs: RefCell::default() };
         let mut problems = Vec::new();
         let mut problem = |path: String, message: String| problems.push(Problem { path, message });
 
@@ -112,6 +115,14 @@ impl Assets {
             let result = match read(name) {
                 Err(Unread::Missing) => Err(format!("image file \"{name}\" not found")),
                 Err(Unread::TooBig(n)) => Err(format!("cannot load image \"{name}\": {}", too_big("file", n, MAX_IMAGE_BYTES))),
+                Ok(bytes) if path == "background.image" && bytes.starts_with(crate::video::MAGIC) => match Video::parse(bytes) {
+                    Ok(video) => {
+                        let still = Image { width: video.width, height: video.height, rgba: video.rgba() };
+                        assets.videos.insert(name.clone(), video);
+                        Ok(still)
+                    }
+                    Err(e) => Err(format!("cannot load video \"{name}\": {e}")),
+                },
                 Ok(bytes) => {
                     let still = decode_image(&bytes).map_err(|e| format!("cannot load image \"{name}\": {e}"));
                     // Only the background moves; an animated icon shows its first frame.
@@ -161,6 +172,20 @@ impl Assets {
     /// two frames that fit in [`MAX_CLIP_BYTES`]).
     pub fn clip(&self, name: &str) -> Option<&Clip> {
         self.clips.get(name)
+    }
+
+    /// Whether `name` is a background that moves: an animated image or a video.
+    pub fn moves(&self, name: &str) -> bool {
+        self.clips.contains_key(name) || self.videos.contains_key(name)
+    }
+
+    /// Draws the moving background `name` as it looks at `time_ms`.
+    pub fn draw_moving(&self, out: &mut crate::canvas::Canvas, name: &str, time_ms: u32, fit: Fit, fallback: Rgb) {
+        if let Some(clip) = self.clips.get(name) {
+            crate::clip::draw_clip(out, clip, time_ms, fit, fallback);
+        } else if let Some(video) = self.videos.get(name) {
+            video.with_frame(time_ms, |frame| crate::clip::draw_clip(out, frame, 0, fit, fallback));
+        }
     }
 
     pub(crate) fn font(&self, family: &str) -> Option<&fontdue::Font> {

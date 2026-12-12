@@ -1,5 +1,6 @@
 // Screens, panels and the live preview. Pure editing logic lives in editor.ts.
 
+import { convertVideo, pickVideo } from "./video";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ask } from "@tauri-apps/plugin-dialog";
@@ -298,6 +299,27 @@ async function setBackground(): Promise<void> {
   if (/\.gif$/i.test(source)) say(`The GIF was converted to ${added.file}, an animated PNG the boot screen can play.`);
   renderProperties();
   changed();
+}
+
+/** Picks a video of at most 30 seconds and makes it the looping background. */
+async function setVideoBackground(): Promise<void> {
+  const s = session;
+  if (!s) return;
+  const file = await pickVideo();
+  if (!file || session !== s) return;
+  try {
+    const bytes = await convertVideo(file, say);
+    const added = await invoke<AddedFile>("add_video", bytes, {
+      headers: { dir: encodeURIComponent(s.dir), name: encodeURIComponent(file.name) },
+    });
+    if (session !== s) return;
+    s.theme.background.image = added.file;
+    say("The video is now the background. It loops on the boot screen.");
+    renderProperties();
+    changed();
+  } catch (e) {
+    say(e instanceof Error ? e.message : String(e));
+  }
 }
 
 async function chooseIcon(iconClass: string): Promise<void> {
@@ -834,6 +856,7 @@ function renderProperties(): void {
       fields.push(
         row("Image", node("span", { className: "secondary file" }, bg.image ?? "none")),
         actionButton("Set background…", setBackground),
+        actionButton("Set video background…", setVideoBackground),
         row("Fit", selectInput(["fill", "fit", "stretch", "center"], bg.fit, (v) => (bg.fit = v as typeof bg.fit))),
         row("Colour", colourInput(bg.color, (v) => (bg.color = v))),
         row("Dim %", intInput(bg.dim, 0, 100, (v) => (bg.dim = v))),

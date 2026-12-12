@@ -78,7 +78,7 @@ impl Frame {
             background.set_clip(None);
             (menu, p.clone(), mask)
         });
-        let live = bg.effect.is_some() || bg.image.as_deref().is_some_and(|name| assets.clip(name).is_some());
+        let live = bg.effect.is_some() || bg.image.as_deref().is_some_and(|name| assets.moves(name));
         // The panel is the first thing drawn over the background and does not change with the
         // selection, so drawing it here gives the same pixels as drawing it every frame.
         let with_panel = panel_mask.as_ref().filter(|_| !live).map(|(menu, p, mask)| {
@@ -95,10 +95,10 @@ impl Frame {
         let motion = Motion { anim: &theme.animation, pose: view.pose };
         let bg = &theme.background;
         let time = view.pose.map_or(0, |p| p.time_ms);
-        let clip = bg.image.as_deref().and_then(|name| assets.clip(name));
+        let moving = bg.image.as_deref().filter(|name| assets.moves(name));
         // A live background changes under the panel, and a fading panel differs from the baked
         // one: then the panel is drawn every frame.
-        let still = clip.is_none() && bg.effect.is_none() && motion.chrome() == 255;
+        let still = moving.is_none() && bg.effect.is_none() && motion.chrome() == 255;
         // The panel as worked out in `new`, while the theme still has it there.
         let same_panel = |menu: &PxRect, panel: &Box_| theme.menu.panel.as_ref() == Some(panel) && rect_px(&theme.menu.rect, w, h) == *menu;
         let baked = self.with_panel.as_ref().filter(|(menu, panel, _)| still && same_panel(menu, panel));
@@ -109,8 +109,8 @@ impl Frame {
         out.pixels.extend_from_slice(&baked.map_or(&self.background, |(_, _, c)| c).pixels);
         out.set_clip(None);
         let all = rect(0, 0, w as i64, h as i64);
-        if let Some(clip) = clip {
-            crate::clip::draw_clip(out, clip, time, bg.fit, bg.color);
+        if let Some(name) = moving {
+            assets.draw_moving(out, name, time, bg.fit, bg.color);
             out.fill_rect(all, Rgb(0, 0, 0), bg.dim);
         }
         if let Some(effect) = &bg.effect {

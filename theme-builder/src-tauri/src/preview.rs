@@ -98,7 +98,7 @@ fn assets_key(theme: &Theme, dir: &Path) -> AssetsKey {
 /// Reads `dir/name`, at most one byte past the largest file nova-render accepts so it can report the
 /// size instead of this reading a huge file whole. `name` was checked by `validate` (relative, no "..").
 pub(crate) fn read_file(dir: &Path, name: &str) -> Option<Vec<u8>> {
-    let limit = MAX_IMAGE_BYTES.max(MAX_FONT_BYTES) as u64 + 1;
+    let limit = MAX_IMAGE_BYTES.max(MAX_FONT_BYTES).max(nova_render::video::MAX_VIDEO_BYTES) as u64 + 1;
     let mut bytes = Vec::new();
     std::fs::File::open(dir.join(name)).ok()?.take(limit).read_to_end(&mut bytes).ok()?;
     Some(bytes)
@@ -235,7 +235,7 @@ pub fn render_at(
     let pose = animator.zip(motion).map(|(a, m)| a.pose(&theme, m.now));
     let view = MenuView { entries, selected, countdown, pose: pose.as_ref(), clock };
     frame.render(&theme, assets, &view, out);
-    let clip = theme.background.image.as_deref().is_some_and(|name| assets.clip(name).is_some());
+    let clip = theme.background.image.as_deref().is_some_and(|name| assets.moves(name));
     let busy = animator.zip(motion).is_some_and(|(a, m)| a.busy(&theme, clip, entries.len(), m.now));
     let rgba = if half && out.width >= 2 && out.height >= 2 { rgba_half(out) } else { rgba(out) };
     Ok(Rendered { rgba, busy })

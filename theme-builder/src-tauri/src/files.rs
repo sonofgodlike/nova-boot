@@ -240,6 +240,52 @@ fn prepare(source: &Path, kind: &str) -> Result<(String, Vec<u8>, Option<String>
     Ok((name.to_string(), bytes, family, false))
 }
 
+/// Writes a video background the app made (see nova-render `video.rs`) into `dir/images` under a
+/// name not used yet there.
+pub fn write_video(dir: &Path, name: &str, bytes: Vec<u8>) -> Result<AddedFile, String> {
+    let clean: String = stem(name).chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).take(40).collect();
+    let clean = format!("video-{clean}");
+    let video = nova_render::video::Video::parse(bytes.clone())?;
+    drop(video);
+    let folder = dir.join("images");
+    std::fs::create_dir_all(&folder).map_err(|e| format!("cannot create {}: {e}", display(&folder)))?;
+    for n in 1..10_000 {
+        let candidate = if n == 1 { format!("{clean}.nvid") } else { format!("{clean}-{n}.nvid") };
+        let dest = folder.join(&candidate);
+        if !dest.exists() {
+            write_replacing(&dest, &bytes)?;
+            return Ok(AddedFile { file: format!("images/{candidate}"), family: None });
+        }
+    }
+    Err(format!("too many videos in {}", display(&folder)))
+}
+
+fn unescape(s: &str) -> String {
+    let mut out = Vec::new();
+    let mut bytes = s.bytes();
+    while let Some(b) = bytes.next() {
+        if b == b'%' {
+            let hex: Vec<u8> = bytes.by_ref().take(2).collect();
+            if let Some(v) = std::str::from_utf8(&hex).ok().and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                out.push(v);
+                continue;
+            }
+        }
+        out.push(b);
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The video's bytes are the request body; the theme folder and file name come as headers.
+#[tauri::command]
+pub async fn add_video(picked: tauri::State<'_, Mutex<Picked>>, request: tauri::ipc::Request<'_>) -> Result<AddedFile, String> {
+    let header = |key: &str| request.headers().get(key).and_then(|v| v.to_str().ok()).map(unescape).ok_or("the video was not sent properly");
+    let (dir, name) = (header("dir")?, header("name")?);
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else { return Err("the video was not sent properly".into()) };
+    let dir = lock(&picked).folder(&dir)?;
+    write_video(&dir, &name, bytes.clone())
+}
+
 /// Copies `source` (an image or font the user picked) into `dir/images` or `dir/fonts` under a
 /// name not used yet there, and returns that name as the theme refers to it. A file already inside
 /// `dir` is used where it is, unless it is a GIF, which is converted (see [`prepare`]).
