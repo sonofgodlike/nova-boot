@@ -662,3 +662,11 @@ mod tests {
         assert_eq!(c.get(1, 1), bg);
     }
 }
+
+impl Assets {
+    /// The frames of `name` when it is an animated image.
+    pub fn clip(&self, name: &str) -> Option<&crate::clip::Clip> {
+        let _ = name;
+        None
+    }
+}

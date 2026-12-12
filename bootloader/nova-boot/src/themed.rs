@@ -112,7 +112,7 @@ impl Screen {
         let mut out = Canvas::new(0, 0, Rgb(0, 0, 0));
         // One frame drawn here, unseen, rasterises the glyphs the menu uses,
         // so the reported frame times are what every frame costs.
-        let view = MenuView { entries: &entries, selected: 0, countdown: None };
+        let view = MenuView { entries: &entries, selected: 0, countdown: None, pose: None, clock: None };
         frame.render(&theme, &assets, &view, &mut out);
         let prepare_ticks = rdtsc().wrapping_sub(start);
         Screen { theme, assets, frame, gfx, out, entries, reported: false, ticks_per_ms: ticks_per_ms(), prepare_ticks }
@@ -125,7 +125,7 @@ impl Screen {
     /// when it is on screen.
     pub fn draw(&mut self, menu: &Menu) -> bool {
         let start = rdtsc();
-        let view = MenuView { entries: &self.entries, selected: menu.selected, countdown: menu.countdown };
+        let view = MenuView { entries: &self.entries, selected: menu.selected, countdown: menu.countdown, pose: None, clock: None };
         self.frame.render(&self.theme, &self.assets, &view, &mut self.out);
         let rendered = rdtsc();
         if !self.gfx.blit(&self.out) {

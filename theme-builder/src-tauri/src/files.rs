@@ -478,9 +478,9 @@ pub fn vet(theme: &Theme, read: &dyn Fn(&str) -> Option<Vec<u8>>) -> Result<(), 
             })
             .collect();
         let views = [
-            MenuView { entries: &usual, selected: 0, countdown: Some(5) },
-            MenuView { entries: &hard, selected: 15, countdown: Some(u32::MAX) },
-            MenuView { entries: &[], selected: 0, countdown: None },
+            MenuView { entries: &usual, selected: 0, countdown: Some(5), pose: None, clock: None },
+            MenuView { entries: &hard, selected: 15, countdown: Some(u32::MAX), pose: None, clock: None },
+            MenuView { entries: &[], selected: 0, countdown: None, pose: None, clock: None },
         ];
         let mut out = Canvas::new(0, 0, Rgb(0, 0, 0));
         for (w, h) in VET_SIZES {

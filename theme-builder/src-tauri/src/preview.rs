@@ -173,7 +173,7 @@ pub fn render(
     let (_, frame) = frame.as_ref().expect("frame was just made");
 
     let out = out.get_or_insert_with(|| Canvas::new(0, 0, Rgb(0, 0, 0)));
-    let view = MenuView { entries, selected, countdown };
+    let view = MenuView { entries, selected, countdown, pose: None, clock: None };
     frame.render(&theme, assets, &view, out);
     Ok(rgba(out))
 }

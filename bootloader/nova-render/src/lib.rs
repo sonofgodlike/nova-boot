@@ -2,8 +2,12 @@
 extern crate alloc;
 
 pub mod theme;
+pub mod motion;
 pub mod canvas;
 pub mod layout;
 pub mod assets;
+pub mod clip;
 pub mod text;
+pub mod anim;
+pub mod effects;
 pub mod scene;

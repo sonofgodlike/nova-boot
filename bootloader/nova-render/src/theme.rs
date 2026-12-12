@@ -3,6 +3,7 @@
 //! Lengths are `pct% of the axis + px`, colours are `"#rrggbb"`. Unknown fields are ignored so
 //! newer themes still load on older bootloaders.
 
+use crate::motion::*;
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -87,6 +88,8 @@ pub enum Align {
 pub enum MenuLayout {
     List,
     Row,
+    /// Rows of `columns` items, icon above title.
+    Grid,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -96,6 +99,9 @@ pub struct Background {
     pub color: Rgb,
     /// 0-100
     pub dim: u8,
+    /// A procedural live background.
+    #[serde(default)]
+    pub effect: Option<Effect>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -128,6 +134,15 @@ pub struct Menu {
     pub panel: Option<Box_>,
     pub icon_size: u16,
     pub show_icons: bool,
+    #[serde(default)]
+    pub highlight_style: HighlightStyle,
+    /// Items per row in the grid layout, 1..=16.
+    #[serde(default = "default_columns")]
+    pub columns: u8,
+}
+
+pub fn default_columns() -> u8 {
+    4
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -154,6 +169,8 @@ pub struct Theme {
     /// Icon class (one of [`ICON_CLASSES`]) to image file name.
     #[serde(default)]
     pub icons: BTreeMap<String, String>,
+    #[serde(default)]
+    pub animation: Animation,
 }
 
 /// One thing wrong with a theme; `path` is like `menu.size` (empty for whole-file errors).
@@ -260,6 +277,25 @@ fn check_text(out: &mut Vec<Problem>, path: &str, t: &Theme, el: &Option<TextEl>
     }
 }
 
+fn check_range(out: &mut Vec<Problem>, path: &str, v: u16, min: u16, max: u16) {
+    if !(min..=max).contains(&v) {
+        out.push(problem(path, format!("{v} is out of range, expected {min}-{max}")));
+    }
+}
+
+fn check_animation(out: &mut Vec<Problem>, a: &Animation) {
+    check_range(out, "animation.speed", a.speed, MIN_SPEED, MAX_SPEED);
+    check_range(out, "animation.entrance.duration_ms", a.entrance.duration_ms, 0, MAX_DURATION_MS);
+    check_range(out, "animation.entrance.stagger_ms", a.entrance.stagger_ms, 0, MAX_STAGGER_MS);
+    check_range(out, "animation.entrance.distance", a.entrance.distance, 0, MAX_DISTANCE);
+    check_range(out, "animation.highlight.duration_ms", a.highlight.duration_ms, 0, MAX_DURATION_MS);
+    check_range(out, "animation.selected.icon_scale", a.selected.icon_scale, 100, MAX_ICON_SCALE);
+    check_range(out, "animation.selected.duration_ms", a.selected.duration_ms, 0, MAX_DURATION_MS);
+    check_range(out, "animation.idle.period_ms", a.idle.period_ms, MIN_PERIOD_MS, u16::MAX);
+    check_percent(out, "animation.idle.amount", a.idle.amount);
+    check_range(out, "animation.exit.duration_ms", a.exit.duration_ms, 0, MAX_DURATION_MS);
+}
+
 /// Semantic checks on an already-parsed theme.
 pub fn validate(t: &Theme) -> Vec<Problem> {
     let mut out = Vec::new();
@@ -270,6 +306,15 @@ pub fn validate(t: &Theme) -> Vec<Problem> {
         check_file(&mut out, "background.image", img);
     }
     check_percent(&mut out, "background.dim", t.background.dim);
+    if let Some(e) = &t.background.effect {
+        check_range(&mut out, "background.effect.speed", e.speed, MIN_SPEED, MAX_SPEED);
+        check_range(&mut out, "background.effect.density", e.density.into(), 1, 100);
+        if e.colors.len() > MAX_EFFECT_COLORS {
+            out.push(problem("background.effect.colors", format!("{} colours, at most {MAX_EFFECT_COLORS} allowed", e.colors.len())));
+        }
+    }
+    check_animation(&mut out, &t.animation);
+    check_range(&mut out, "menu.columns", t.menu.columns.into(), 1, MAX_COLUMNS.into());
     if t.fonts.len() > MAX_FONTS {
         out.push(problem("fonts", format!("{} fonts, at most {MAX_FONTS} allowed", t.fonts.len())));
     }

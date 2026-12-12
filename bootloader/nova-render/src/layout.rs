@@ -52,7 +52,8 @@ pub fn menu_items(menu: &Menu, area: PxRect, count: usize, selected: usize) -> (
                 w: area.w,
                 h: to_i32(ih),
             },
-            MenuLayout::Row => PxRect {
+            // Grid positions are built by the renderer task.
+            MenuLayout::Row | MenuLayout::Grid => PxRect {
                 x: to_i32(area.x as i64 + (area.w as i64 - used) / 2 + off),
                 y: area.y,
                 w: to_i32(ih),
@@ -84,6 +85,8 @@ mod tests {
             panel: None,
             icon_size: 0,
             show_icons: false,
+            highlight_style: Default::default(),
+            columns: 4,
         }
     }
 

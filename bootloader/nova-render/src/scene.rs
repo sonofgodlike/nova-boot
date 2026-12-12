@@ -1,5 +1,6 @@
 //! Draws a whole boot screen: background, menu, title, countdown and hint.
 
+use crate::anim::Pose;
 use crate::assets::{draw_image, scale_into, Assets};
 use crate::canvas::{Canvas, PxRect};
 use crate::layout::{menu_items, rect_px, resolve};
@@ -22,6 +23,10 @@ pub struct MenuView<'a> {
     pub selected: usize,
     /// Seconds left; `None` hides the countdown text.
     pub countdown: Option<u32>,
+    /// Where the animations stand; `None` draws the settled, still screen.
+    pub pose: Option<&'a Pose>,
+    /// Hour and minute, shown where a text holds `{time}`.
+    pub clock: Option<(u8, u8)>,
 }
 
 /// The parts of a frame that stay the same for one theme and size: the background, scaled and
@@ -137,7 +142,7 @@ fn draw_menu(out: &mut Canvas, theme: &Theme, assets: &Assets, view: &MenuView, 
             // Left in the content box, centred vertically in the item.
             MenuLayout::List => rect(c.x as i64, r.y as i64 + (r.h as i64 - icon_size) / 2, icon_size, icon_size),
             // Centred in the content box above the title line.
-            MenuLayout::Row => rect(
+            MenuLayout::Row | MenuLayout::Grid => rect(
                 c.x as i64 + (c.w as i64 - icon_size) / 2,
                 c.y as i64 + (c.h as i64 - text_h - icon_size) / 2,
                 icon_size,
@@ -157,7 +162,7 @@ fn draw_menu(out: &mut Canvas, theme: &Theme, assets: &Assets, view: &MenuView, 
                 (x, c.x as i64 + c.w as i64 - x, r.y as i64 + (r.h as i64 - text_h) / 2)
             }
             // Along the bottom of the content box, centred horizontally.
-            MenuLayout::Row => (c.x as i64, c.w as i64, c.y as i64 + c.h as i64 - text_h),
+            MenuLayout::Row | MenuLayout::Grid => (c.x as i64, c.w as i64, c.y as i64 + c.h as i64 - text_h),
         };
         if max_w <= 0 {
             continue;
@@ -165,7 +170,7 @@ fn draw_menu(out: &mut Canvas, theme: &Theme, assets: &Assets, view: &MenuView, 
         let title = fit_text(assets, &m.font, m.size, &view.entries[i].title, to_i32(max_w));
         let x = match m.layout {
             MenuLayout::List => x,
-            MenuLayout::Row => x + (max_w - measure(assets, &m.font, m.size, &title).0 as i64) / 2,
+            MenuLayout::Row | MenuLayout::Grid => x + (max_w - measure(assets, &m.font, m.size, &title).0 as i64) / 2,
         };
         draw_text(out, assets, &m.font, m.size, &title, to_i32(x), to_i32(y), colour);
     }
@@ -242,7 +247,7 @@ mod tests {
     fn draw(t: &Theme, a: &Assets, w: u32, h: u32, e: &[ViewEntry], selected: usize, countdown: Option<u32>) -> Canvas {
         let frame = Frame::new(t, a, w, h);
         let mut out = Canvas::new(1, 1, Rgb(0, 0, 0));
-        frame.render(t, a, &MenuView { entries: e, selected, countdown }, &mut out);
+        frame.render(t, a, &MenuView { entries: e, selected, countdown, pose: None, clock: None }, &mut out);
         assert_eq!((out.width, out.height, out.pixels.len()), (w, h, w as usize * h as usize));
         out
     }
@@ -468,12 +473,12 @@ mod tests {
         let mut out = Canvas::new(0, 0, Rgb(0, 0, 0));
         let mut first = None;
         for i in 0..60 {
-            frame.render(&t, &no_bg, &MenuView { entries: &e, selected: i % 4, countdown: Some(5) }, &mut out);
+            frame.render(&t, &no_bg, &MenuView { entries: &e, selected: i % 4, countdown: Some(5), pose: None, clock: None }, &mut out);
             if i == 0 {
                 first = Some(out.pixels.clone());
             }
         }
-        frame.render(&t, &no_bg, &MenuView { entries: &e, selected: 0, countdown: Some(5) }, &mut out);
+        frame.render(&t, &no_bg, &MenuView { entries: &e, selected: 0, countdown: Some(5), pose: None, clock: None }, &mut out);
         assert!(Some(&out.pixels) == first.as_ref());
         assert!(out.pixels == draw(&t, &a, 320, 180, &e, 0, Some(5)).pixels);
     }
@@ -490,7 +495,7 @@ mod tests {
         let no_panel = theme_with(|v| v["menu"]["panel"] = serde_json::Value::Null);
         let mut out = Canvas::new(0, 0, Rgb(0, 0, 0));
         for other in [&moved, &rounder, &no_panel, &t] {
-            frame.render(other, &a, &MenuView { entries: &e, selected: 1, countdown: Some(5) }, &mut out);
+            frame.render(other, &a, &MenuView { entries: &e, selected: 1, countdown: Some(5), pose: None, clock: None }, &mut out);
             assert!(out.pixels == draw(other, &a, 320, 180, &e, 1, Some(5)).pixels);
         }
     }
