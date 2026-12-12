@@ -3,6 +3,7 @@
 use crate::theme::Rgb;
 use alloc::vec;
 use alloc::vec::Vec;
+use core::ops::Range;
 
 /// An integer rectangle; `w`/`h` of zero or less means empty.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -307,12 +308,19 @@ pub enum PixelOrder {
 /// Padding past the width is left untouched; rows (or columns past `stride`) that do not fit in `out`
 /// are skipped, so a framebuffer smaller than the canvas is never overrun.
 pub fn pack(c: &Canvas, order: PixelOrder, stride: u32, out: &mut [u32]) {
+    pack_rows(c, order, stride, out, 0..c.height as usize);
+}
+
+/// [`pack`] for the canvas rows in `rows` only (rows past the canvas are ignored).
+pub fn pack_rows(c: &Canvas, order: PixelOrder, stride: u32, out: &mut [u32], rows: Range<usize>) {
     let (w, stride) = (c.width as usize, stride as usize);
     let cols = w.min(stride);
     if cols == 0 {
         return;
     }
-    for (y, src) in c.pixels.chunks_exact(w).enumerate() {
+    let rows = rows.start..rows.end.min(c.pixels.len() / w);
+    for y in rows {
+        let src = &c.pixels[y * w..(y + 1) * w];
         let start = y * stride;
         let Some(dst) = out.get_mut(start..start + cols) else { break };
         match order {
@@ -324,6 +332,31 @@ pub fn pack(c: &Canvas, order: PixelOrder, stride: u32, out: &mut [u32]) {
             }
         }
     }
+}
+
+/// The rows of `cur` (rows of `width` pixels) that differ from `prev`, as runs of consecutive
+/// changed rows. Without a previous frame, or one of another size, every row is one run. Used to
+/// copy only what changed to the screen.
+pub fn changed_rows(prev: Option<&[u32]>, cur: &[u32], width: usize) -> Vec<Range<usize>> {
+    if width == 0 || cur.is_empty() {
+        return Vec::new();
+    }
+    let height = cur.len() / width;
+    let prev = match prev {
+        Some(p) if p.len() == cur.len() => p,
+        _ => return vec![0..height],
+    };
+    let mut runs: Vec<Range<usize>> = Vec::new();
+    for (y, (a, b)) in prev.chunks_exact(width).zip(cur.chunks_exact(width)).enumerate() {
+        if a == b {
+            continue;
+        }
+        match runs.last_mut() {
+            Some(r) if r.end == y => r.end = y + 1,
+            _ => runs.push(y..y + 1),
+        }
+    }
+    runs
 }
 
 /// Which screen mode to draw in. The firmware's `current` mode is kept when it is at least 1024x768;
@@ -446,6 +479,39 @@ mod tests {
         pack(&c, PixelOrder::Bgr, 3, &mut out);
         // Row 1 starts at index `stride`; the padding column and the tail stay as they were.
         assert_eq!(out, [0x0011_2233, 0x0044_5566, pad, 0x0077_8899, 0x00aa_bbcc, pad, pad]);
+    }
+
+    #[test]
+    fn changed_rows_finds_runs() {
+        let a = [1, 1, 2, 2, 3, 3, 4, 4, 5, 5];
+        assert_eq!(changed_rows(Some(&a), &a, 2), Vec::<Range<usize>>::new());
+        let mut b = a;
+        b[0] = 9; // row 0
+        b[5] = 9; // row 2
+        b[6] = 9; // row 3
+        b[9] = 9; // row 4
+        assert_eq!(changed_rows(Some(&a), &b, 2), [0..1, 2..5]);
+        b[3] = 9; // row 1 too: one run
+        assert_eq!(changed_rows(Some(&a), &b, 2), [0..5]);
+    }
+
+    #[test]
+    fn changed_rows_without_a_previous_frame_is_everything() {
+        let a = [1u32; 6];
+        assert_eq!(changed_rows(None, &a, 3), [0..2]);
+        assert_eq!(changed_rows(Some(&a[..3]), &a, 3), [0..2], "another size");
+        assert_eq!(changed_rows(None, &[], 3), Vec::<Range<usize>>::new());
+        assert_eq!(changed_rows(None, &a, 0), Vec::<Range<usize>>::new());
+    }
+
+    #[test]
+    fn pack_rows_copies_only_those_rows() {
+        let c = two_by_two();
+        let mut out = [7u32; 6];
+        pack_rows(&c, PixelOrder::Bgr, 3, &mut out, 1..2);
+        assert_eq!(out, [7, 7, 7, 0x0077_8899, 0x00aa_bbcc, 7]);
+        pack_rows(&c, PixelOrder::Bgr, 3, &mut out, 1..99);
+        assert_eq!(out, [7, 7, 7, 0x0077_8899, 0x00aa_bbcc, 7], "rows past the canvas are ignored");
     }
 
     #[test]
