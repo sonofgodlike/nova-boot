@@ -1,6 +1,6 @@
 // Screens, panels and the live preview. Pure editing logic lives in editor.ts.
 
-import { convertVideo, pickVideo } from "./video";
+import { convertVideo, isVideo } from "./video";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ask } from "@tauri-apps/plugin-dialog";
@@ -292,6 +292,7 @@ async function setBackground(): Promise<void> {
   if (!s) return;
   const source = await pick("background");
   if (!source) return;
+  if (isVideo(source)) return setVideoBackground(s, source);
   if (/\.gif$/i.test(source)) say("Converting the GIF to an animated PNG…");
   const added = await invoke<AddedFile>("add_file", { dir: s.dir, source, kind: "background" });
   if (session !== s) return;
@@ -301,16 +302,15 @@ async function setBackground(): Promise<void> {
   changed();
 }
 
-/** Picks a video of at most 30 seconds and makes it the looping background. */
-async function setVideoBackground(): Promise<void> {
-  const s = session;
-  if (!s) return;
-  const file = await pickVideo();
-  if (!file || session !== s) return;
+/** Makes a picked video of at most 30 seconds the looping background. */
+async function setVideoBackground(s: Session, source: string): Promise<void> {
   try {
-    const bytes = await convertVideo(file, say);
+    say("Reading the video…");
+    const data = await invoke<ArrayBuffer>("read_video", { source });
+    const type = /\.webm$/i.test(source) ? "video/webm" : "video/mp4";
+    const bytes = await convertVideo(new Blob([data], { type }), say);
     const added = await invoke<AddedFile>("add_video", bytes, {
-      headers: { dir: encodeURIComponent(s.dir), name: encodeURIComponent(file.name) },
+      headers: { dir: encodeURIComponent(s.dir), name: encodeURIComponent(source.replace(/^.*[\\/]/, "")) },
     });
     if (session !== s) return;
     s.theme.background.image = added.file;
@@ -856,7 +856,6 @@ function renderProperties(): void {
       fields.push(
         row("Image", node("span", { className: "secondary file" }, bg.image ?? "none")),
         actionButton("Set background…", setBackground),
-        actionButton("Set video background…", setVideoBackground),
         row("Fit", selectInput(["fill", "fit", "stretch", "center"], bg.fit, (v) => (bg.fit = v as typeof bg.fit))),
         row("Colour", colourInput(bg.color, (v) => (bg.color = v))),
         row("Dim %", intInput(bg.dim, 0, 100, (v) => (bg.dim = v))),

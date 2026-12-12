@@ -36,6 +36,9 @@ const DEFAULT_FONT_FILE: &str = "DejaVuSans.ttf";
 const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg"];
 /// A background may also be a GIF, which is converted to an animated PNG when it is added.
 const BACKGROUND_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "gif"];
+const VIDEO_EXTENSIONS: &[&str] = &["mp4", "webm", "m4v", "mov"];
+/// The biggest video file the app will take to convert.
+const MAX_SOURCE_VIDEO_BYTES: u64 = 500 * 1024 * 1024;
 const FONT_EXTENSIONS: &[&str] = &["ttf", "otf"];
 
 /// Refuses UNC and device paths (`\\server`, `//server`, `\\?\`, `\\.\`, `\??\`) and relative paths.
@@ -274,6 +277,16 @@ fn unescape(s: &str) -> String {
         out.push(b);
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The bytes of a video the user picked, for the window to convert.
+#[tauri::command]
+pub async fn read_video(picked: tauri::State<'_, Mutex<Picked>>, source: String) -> Result<tauri::ipc::Response, String> {
+    let path = lock(&picked).file(&source)?;
+    if !has_extension(&path, VIDEO_EXTENSIONS) {
+        return Err(format!("{source} is not a video"));
+    }
+    Ok(tauri::ipc::Response::new(read_limited(&path, MAX_SOURCE_VIDEO_BYTES)?))
 }
 
 /// The video's bytes are the request body; the theme folder and file name come as headers.
@@ -656,7 +669,10 @@ pub async fn pick(app: tauri::AppHandle, picked: tauri::State<'_, Mutex<Picked>>
     }
     let chosen = match kind.as_str() {
         "image" => d.set_title("Choose an image").add_filter("Images (PNG, JPEG)", IMAGE_EXTENSIONS).blocking_pick_file(),
-        "background" => d.set_title("Choose a background").add_filter("Images (PNG, JPEG, GIF)", BACKGROUND_EXTENSIONS).blocking_pick_file(),
+        "background" => d
+            .set_title("Choose a background")
+            .add_filter("Pictures and videos", &[BACKGROUND_EXTENSIONS, VIDEO_EXTENSIONS].concat())
+            .blocking_pick_file(),
         "font" => d.set_title("Choose a font").add_filter("Fonts (TTF, OTF)", FONT_EXTENSIONS).blocking_pick_file(),
         "theme" => d.set_title("Open a theme folder").blocking_pick_folder(),
         "target" => d.set_title("Choose a folder for the theme").blocking_pick_folder(),

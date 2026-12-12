@@ -2,7 +2,7 @@
 //! frame. Only the frame being shown is decoded, so memory stays at the file size plus one frame.
 //!
 //! Layout, little endian: "NVID", width, height, delay_ms, count (u32 each), then `count` times
-//! a u32 length and that many bytes of JPEG.
+//! a u32 length and that many bytes of JPEG. A length of 0 repeats the frame before it.
 
 use crate::clip::Clip;
 use alloc::string::String;
@@ -18,7 +18,7 @@ pub const MAX_VIDEO_W: u32 = 1280;
 pub const MAX_VIDEO_H: u32 = 720;
 /// 30 seconds.
 pub const MAX_VIDEO_MS: u64 = 30_000;
-pub const MAX_VIDEO_FRAMES: usize = 900;
+pub const MAX_VIDEO_FRAMES: usize = 1800;
 
 pub struct Video {
     pub width: u32,
@@ -65,7 +65,10 @@ impl Video {
                 Some(end) if end <= data.len() => end,
                 _ => return bad("the video is cut short"),
             };
-            frames.push((start, len as usize));
+            match frames.last().copied() {
+                Some(previous) if len == 0 => frames.push(previous),
+                _ => frames.push((start, len as usize)),
+            }
             at = end;
         }
         let pixels = width as usize * height as usize;
@@ -111,8 +114,14 @@ impl Video {
     pub fn with_frame<R>(&self, time_ms: u32, f: impl FnOnce(&Clip) -> R) -> R {
         let total = self.frames.len() as u64 * self.delay_ms as u64;
         let index = ((time_ms as u64 % total) / self.delay_ms as u64) as usize;
-        if self.shown.borrow().0 != index {
-            self.decode(index);
+        let last = self.shown.borrow().0;
+        if last != index {
+            // A repeated frame is already on show.
+            if self.frames.get(last) == self.frames.get(index) {
+                self.shown.borrow_mut().0 = index;
+            } else {
+                self.decode(index);
+            }
         }
         f(&self.shown.borrow().1)
     }

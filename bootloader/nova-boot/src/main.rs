@@ -36,8 +36,8 @@ const CONFIG_PATH: &str = "\\EFI\\nova-boot\\boot.conf";
 const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
 /// How often keys are read while nothing moves.
 const POLL_MS: u64 = 100;
-/// One frame at 30 frames a second, while something moves.
-const FRAME_MS: u64 = 33;
+/// One frame at 60 frames a second, while something moves.
+const FRAME_MS: u64 = 16;
 
 #[entry]
 fn main() -> Status {
@@ -148,7 +148,7 @@ fn main() -> Status {
         }
         redraw = false;
         if busy {
-            // 30 frames a second; a slow frame is simply followed by the next.
+            // 60 frames a second at most; a slow frame is simply followed by the next.
             let spent = clock.now_ms().saturating_sub(frame_start);
             clock.wait(FRAME_MS.saturating_sub(spent));
         } else {
