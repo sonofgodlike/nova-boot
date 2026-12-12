@@ -1,7 +1,15 @@
 //! Renders a theme folder to a binary PPM (P6) image, with the same code the bootloader uses.
 //!
-//! `nova-render-cli <theme-dir> <width> <height> <out.ppm> [--entries "Title:icon,..."] [--selected N] [--countdown N]`
+//! `nova-render-cli <theme-dir> <width> <height> <out.ppm> [--entries "Title:icon,..."] [--selected N] [--countdown N]
+//! [--time MS] [--from N] [--since-select MS] [--exit MS] [--clock HH:MM]`
+//!
+//! Without any of `--time`, `--from`, `--since-select` or `--exit` the settled, still screen is drawn.
+//! With one of them, the animation frame at that moment: times are theme milliseconds (real ones
+//! already scaled by `animation.speed`); `--time` is since the menu appeared (default 0),
+//! `--since-select` since the selection moved from `--from` (defaults: `--time` and `--selected`),
+//! `--exit` since an entry was started (default: not started).
 
+use nova_render::anim::Pose;
 use nova_render::assets::Assets;
 use nova_render::canvas::Canvas;
 use nova_render::scene::{Frame, MenuView, ViewEntry};
@@ -10,8 +18,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
 
-const USAGE: &str =
-    "usage: nova-render-cli <theme-dir> <width> <height> <out.ppm> [--entries \"Title:icon,...\"] [--selected N] [--countdown N]";
+const USAGE: &str = "usage: nova-render-cli <theme-dir> <width> <height> <out.ppm> [--entries \"Title:icon,...\"] [--selected N] \
+     [--countdown N] [--time MS] [--from N] [--since-select MS] [--exit MS] [--clock HH:MM]";
 
 /// Largest width or height accepted, so a typo cannot ask for gigabytes.
 const MAX_SIDE: u32 = 16384;
@@ -28,6 +36,35 @@ struct Args {
     entries: Vec<ViewEntry>,
     selected: usize,
     countdown: Option<u32>,
+    time: Option<u32>,
+    from: Option<usize>,
+    since_select: Option<u32>,
+    exit: Option<u32>,
+    clock: Option<(u8, u8)>,
+}
+
+impl Args {
+    /// The animation pose the flags ask for; `None` (settled) without any.
+    fn pose(&self) -> Option<Pose> {
+        if self.time.is_none() && self.from.is_none() && self.since_select.is_none() && self.exit.is_none() {
+            return None;
+        }
+        let time_ms = self.time.unwrap_or(0);
+        Some(Pose {
+            time_ms,
+            from: self.from.unwrap_or(self.selected),
+            since_select_ms: self.since_select.unwrap_or(time_ms),
+            exit_ms: self.exit,
+        })
+    }
+}
+
+/// `"HH:MM"`, 00:00 to 23:59.
+fn parse_clock(s: &str) -> Option<(u8, u8)> {
+    let (h, m) = s.split_once(':')?;
+    let ok = |v: &str| v.len() == 2 && v.bytes().all(|b| b.is_ascii_digit());
+    let (h, m): (u8, u8) = (ok(h).then(|| h.parse().ok())??, ok(m).then(|| m.parse().ok())??);
+    (h < 24 && m < 60).then_some((h, m))
 }
 
 /// `"Title:icon,Other"`: entries split on `,`, each title and icon class split at the last `:`.
@@ -59,6 +96,11 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
         entries: parse_entries(DEFAULT_ENTRIES),
         selected: 0,
         countdown: None,
+        time: None,
+        from: None,
+        since_select: None,
+        exit: None,
+        clock: None,
     };
     let mut rest = rest.iter();
     while let Some(flag) = rest.next() {
@@ -68,6 +110,11 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
             "--entries" => a.entries = parse_entries(value),
             "--selected" => a.selected = number()? as usize,
             "--countdown" => a.countdown = Some(number()?),
+            "--time" => a.time = Some(number()?),
+            "--from" => a.from = Some(number()? as usize),
+            "--since-select" => a.since_select = Some(number()?),
+            "--exit" => a.exit = Some(number()?),
+            "--clock" => a.clock = Some(parse_clock(value).ok_or_else(|| format!("--clock must be HH:MM, got \"{value}\""))?),
             _ => return Err(format!("unknown option {flag}\n{USAGE}")),
         }
     }
@@ -102,7 +149,8 @@ fn run(args: &[String]) -> Result<(), String> {
     let frame = Frame::new(&theme, &assets, a.width, a.height);
     let prepared = start.elapsed();
     let mut out = Canvas::new(0, 0, Rgb(0, 0, 0));
-    let view = MenuView { entries: &a.entries, selected: a.selected, countdown: a.countdown, pose: None, clock: None };
+    let pose = a.pose();
+    let view = MenuView { entries: &a.entries, selected: a.selected, countdown: a.countdown, pose: pose.as_ref(), clock: a.clock };
     frame.render(&theme, &assets, &view, &mut out);
     let rendered = start.elapsed() - prepared;
 
@@ -179,6 +227,46 @@ mod tests {
         ] {
             assert!(parse_args(&strings(bad)).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn animation_flags_parse() {
+        let base = ["d", "8", "6", "o.ppm"];
+        let parse = |extra: &[&str]| parse_args(&strings(&[&base[..], extra].concat()));
+        let a = parse(&[]).unwrap();
+        assert_eq!((a.pose(), a.clock), (None, None), "settled by default");
+        let a = parse(&["--selected", "2", "--time", "500"]).unwrap();
+        assert_eq!(a.pose(), Some(Pose { time_ms: 500, from: 2, since_select_ms: 500, exit_ms: None }));
+        let a = parse(&["--from", "1", "--since-select", "80", "--exit", "120", "--clock", "07:05"]).unwrap();
+        assert_eq!(a.pose(), Some(Pose { time_ms: 0, from: 1, since_select_ms: 80, exit_ms: Some(120) }));
+        assert_eq!(a.clock, Some((7, 5)));
+        for bad in [&["--clock", "24:00"][..], &["--clock", "7:05"], &["--clock", "12-30"], &["--time", "x"], &["--exit", "-1"]] {
+            assert!(parse(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn time_flag_draws_an_animation_frame() {
+        let dir = std::env::temp_dir().join(format!("nova-render-cli-anim-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let basic = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/themes/basic");
+        for f in ["DejaVuSans.ttf", "background.png", "firmware.png", "reboot.png"] {
+            std::fs::copy(basic.join(f), dir.join(f)).unwrap();
+        }
+        let mut v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(basic.join("theme.json")).unwrap()).unwrap();
+        v["animation"] = serde_json::json!({ "entrance": { "style": "fade", "duration_ms": 400 } });
+        std::fs::write(dir.join("theme.json"), v.to_string()).unwrap();
+        let render = |extra: &[&str]| {
+            let out = dir.join("out.ppm");
+            let mut args = strings(&[dir.to_str().unwrap(), "64", "36", out.to_str().unwrap()]);
+            args.extend(strings(extra));
+            run(&args).unwrap();
+            std::fs::read(&out).unwrap()
+        };
+        let settled = render(&[]);
+        assert_ne!(render(&["--time", "0"]), settled, "nothing has faded in at 0 ms");
+        assert_eq!(render(&["--time", "100000"]), settled, "long after, the frame is settled");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

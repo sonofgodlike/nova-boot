@@ -124,6 +124,7 @@ name = "nova-render-cli"
 version = "0.1.0"
 dependencies = [
  "nova-render",
+ "serde_json",
 ]
 
 [[package]]

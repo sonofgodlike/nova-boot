@@ -6,3 +6,6 @@ description = "Host tool: renders a nova-render theme folder to a PPM image"
 
 [dependencies]
 nova-render = { path = "../nova-render" }
+
+[dev-dependencies]
+serde_json = "1"
