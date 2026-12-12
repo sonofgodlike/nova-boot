@@ -1,6 +1,7 @@
 //! Theme assets: fonts by family and decoded images by file name, plus image scaling and drawing.
 
 use crate::canvas::{Canvas, PxRect};
+use crate::clip::Clip;
 use crate::text::MAX_GLYPH_EM;
 use crate::theme::{Fit, Problem, Rgb, Theme, MAX_FONT_BYTES, MAX_IMAGE_BYTES, MAX_IMAGE_H, MAX_IMAGE_W, MAX_TEXT};
 use alloc::collections::BTreeMap;
@@ -11,6 +12,7 @@ use core::cell::RefCell;
 use zune_core::bytestream::ZCursor;
 use zune_core::colorspace::ColorSpace;
 use zune_core::options::DecoderOptions;
+use zune_png::{BlendOp, DisposeOp};
 
 /// A decoded image: `rgba` holds `width * height` pixels, 4 bytes each, straight (not premultiplied) alpha.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,6 +26,8 @@ pub struct Image {
 pub struct Assets {
     fonts: BTreeMap<String, fontdue::Font>,
     images: BTreeMap<String, Image>,
+    /// The background image's frames when it is animated.
+    clips: BTreeMap<String, Clip>,
     /// Glyphs already rasterised, so each frame does not rasterise them again.
     glyphs: RefCell<GlyphCache>,
 }
@@ -64,7 +68,7 @@ impl Assets {
 
     /// [`load`](Self::load) with a reader that can also say a file was too big to read.
     pub fn load_checked(theme: &Theme, read: &dyn Fn(&str) -> Result<Vec<u8>, Unread>) -> (Assets, Vec<Problem>) {
-        let mut assets = Assets { fonts: BTreeMap::new(), images: BTreeMap::new(), glyphs: RefCell::default() };
+        let mut assets = Assets { fonts: BTreeMap::new(), images: BTreeMap::new(), clips: BTreeMap::new(), glyphs: RefCell::default() };
         let mut problems = Vec::new();
         let mut problem = |path: String, message: String| problems.push(Problem { path, message });
 
@@ -108,7 +112,16 @@ impl Assets {
             let result = match read(name) {
                 Err(Unread::Missing) => Err(format!("image file \"{name}\" not found")),
                 Err(Unread::TooBig(n)) => Err(format!("cannot load image \"{name}\": {}", too_big("file", n, MAX_IMAGE_BYTES))),
-                Ok(bytes) => decode_image(&bytes).map_err(|e| format!("cannot load image \"{name}\": {e}")),
+                Ok(bytes) => {
+                    let still = decode_image(&bytes).map_err(|e| format!("cannot load image \"{name}\": {e}"));
+                    // Only the background moves; an animated icon shows its first frame.
+                    if still.is_ok() && path == "background.image" {
+                        if let Some(clip) = decode_clip(&bytes, theme.background.color) {
+                            assets.clips.insert(name.clone(), clip);
+                        }
+                    }
+                    still
+                }
             };
             match result {
                 Ok(img) => {
@@ -125,7 +138,8 @@ impl Assets {
 
     /// Drops the decoded background image (unless an icon uses the same file), to free its memory
     /// once a [`Frame`](crate::scene::Frame) has scaled it. Frames made later have no background
-    /// image and show the fallback colour.
+    /// image and show the fallback colour. An animated background's [`clip`](Self::clip) is kept:
+    /// it is drawn anew every frame.
     pub fn release_background(&mut self, theme: &Theme) {
         if let Some(name) = &theme.background.image {
             if !theme.icons.values().any(|icon| icon == name) {
@@ -138,8 +152,15 @@ impl Assets {
         self.fonts.contains_key(family)
     }
 
+    /// The still image; for an animated PNG, its default image (the first frame).
     pub fn image(&self, name: &str) -> Option<&Image> {
         self.images.get(name)
+    }
+
+    /// The frames of `name` when it is the background image and animated (an APNG with at least
+    /// two frames that fit in [`MAX_CLIP_BYTES`]).
+    pub fn clip(&self, name: &str) -> Option<&Clip> {
+        self.clips.get(name)
     }
 
     pub(crate) fn font(&self, family: &str) -> Option<&fontdue::Font> {
@@ -216,6 +237,215 @@ pub fn decode_image(bytes: &[u8]) -> Result<Image, String> {
     }
 }
 
+/// The most bytes an animated image's decoded frames may take; past it frames are dropped evenly.
+pub const MAX_CLIP_BYTES: usize = 192 * 1024 * 1024;
+/// The most frames kept of an animated image; past it frames are dropped evenly.
+pub const MAX_CLIP_FRAMES: usize = 1024;
+
+/// The frames of an animated PNG composited over `bg`, or `None` when `bytes` is not an APNG with
+/// at least two frames, is damaged, or not even two frames fit in [`MAX_CLIP_BYTES`] (then the
+/// still image is shown). Delays of 0 show 100 ms, shorter than 20 ms show 20 ms.
+pub fn decode_clip(bytes: &[u8], bg: Rgb) -> Option<Clip> {
+    decode_clip_capped(bytes, bg, MAX_CLIP_BYTES)
+}
+
+/// One APNG frame region, checked to lie inside the image.
+struct Region {
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+}
+
+/// `fcTL` sizes, checked against the image before anything is allocated for it.
+fn region(w: usize, h: usize, x: usize, y: usize, iw: usize, ih: usize) -> Option<Region> {
+    let fits = w > 0 && h > 0 && x.checked_add(w)? <= iw && y.checked_add(h)? <= ih;
+    fits.then_some(Region { x, y, w, h })
+}
+
+/// Walks the chunks of an APNG without decoding: its size and the number of animation frames
+/// (an `fcTL` followed straight away by `IDAT` or `fdAT`, as the decoder counts them). `None`
+/// unless it has an `acTL`, a size within the limits, no interlacing (frames smaller than the
+/// image are placed wrongly by the decoder then) and every `fcTL` inside the image.
+fn scan_apng(bytes: &[u8]) -> Option<(usize, usize, usize)> {
+    let be32 = |at: usize| -> Option<usize> { Some(u32::from_be_bytes(bytes.get(at..at + 4)?.try_into().ok()?) as usize) };
+    let (mut at, mut size, mut animated, mut frames, mut after_fctl) = (8, None, false, 0usize, false);
+    while at + 8 <= bytes.len() {
+        let len = be32(at)?;
+        let kind = bytes.get(at + 4..at + 8)?;
+        let data = bytes.get(at + 8..(at + 8).checked_add(len)?)?;
+        match kind {
+            b"IHDR" if data.len() == 13 => {
+                let (w, h) = (be32(at + 8)?, be32(at + 12)?);
+                if w == 0 || h == 0 || w > MAX_IMAGE_W as usize || h > MAX_IMAGE_H as usize || data[12] != 0 {
+                    return None;
+                }
+                size = Some((w, h));
+            }
+            b"acTL" => animated = true,
+            b"fcTL" => {
+                let (iw, ih) = size?;
+                let f = |i: usize| be32(at + 8 + i);
+                if len != 26 {
+                    return None;
+                }
+                region(f(4)?, f(8)?, f(12)?, f(16)?, iw, ih)?;
+            }
+            b"IDAT" | b"fdAT" if after_fctl => frames += 1,
+            b"IEND" => break,
+            _ => {}
+        }
+        after_fctl = kind == b"fcTL";
+        at += 12 + len;
+    }
+    let (w, h) = size?;
+    animated.then_some((w, h, frames))
+}
+
+/// `num / den` seconds in milliseconds (a zero `den` means 100), 0 as 100, and at least 20.
+fn delay_ms(num: u16, den: u16) -> u32 {
+    let den = if den == 0 { 100 } else { den as u32 };
+    match num as u32 * 1000 / den {
+        0 => 100,
+        ms => ms.max(20),
+    }
+}
+
+/// A zeroed buffer of `n` elements, or `None` when the memory is not there.
+fn zeroed<T: Clone + Default>(n: usize) -> Option<Vec<T>> {
+    let mut v = Vec::new();
+    v.try_reserve_exact(n).ok()?;
+    v.resize(n, T::default());
+    Some(v)
+}
+
+/// [`decode_clip`] keeping at most `cap` bytes of frames.
+fn decode_clip_capped(bytes: &[u8], bg: Rgb, cap: usize) -> Option<Clip> {
+    if bytes.len() > MAX_IMAGE_BYTES || !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return None;
+    }
+    let (w, h, count) = scan_apng(bytes)?;
+    let frame_bytes = w * h * 4;
+    let keep = count.min(cap / frame_bytes).min(MAX_CLIP_FRAMES);
+    if keep < 2 {
+        return None;
+    }
+    let options = DecoderOptions::default().set_strict_mode(true).png_set_strip_to_8bit(true);
+    let mut d = zune_png::PngDecoder::new_with_options(ZCursor::new(bytes), options);
+    d.decode_headers().ok()?;
+    if d.dimensions()? != (w, h) {
+        return None;
+    }
+    let channels = match d.colorspace()? {
+        ColorSpace::Luma => 1,
+        ColorSpace::LumaA => 2,
+        ColorSpace::RGB => 3,
+        ColorSpace::RGBA => 4,
+        _ => return None,
+    };
+    // The image so far, RGBA with straight alpha, starting fully transparent.
+    let mut canvas: Vec<u8> = zeroed(frame_bytes)?;
+    let mut frames: Vec<Vec<u32>> = Vec::new();
+    frames.try_reserve_exact(keep).ok()?;
+    let mut delays = Vec::with_capacity(keep);
+    let mut index = 0;
+    loop {
+        d.decode_headers().ok()?;
+        if !d.more_frames() || index == count {
+            break;
+        }
+        let info = d.frame_info()?;
+        let r = region(info.width, info.height, info.x_offset, info.y_offset, w, h)?;
+        let raw = d.decode_raw().ok()?;
+        if !info.is_part_of_seq {
+            continue; // the default image, not part of the animation
+        }
+        let raw = raw.get(..r.w * r.h * channels)?;
+        let dispose = match info.dispose_op {
+            // On the first frame Previous means Background.
+            DisposeOp::Previous if index == 0 => DisposeOp::Background,
+            op => op,
+        };
+        let saved = match dispose {
+            DisposeOp::Previous => Some(copy_region(&canvas, w, &r)?),
+            _ => None,
+        };
+        paint(&mut canvas, w, &r, raw, channels, info.blend_op == BlendOp::Over);
+        // Frames are kept in `keep` even groups; the first of each is shown for the whole group.
+        let group = index * keep / count;
+        if index == 0 || (index - 1) * keep / count != group {
+            frames.push(flatten(&canvas, bg)?);
+            delays.push(delay_ms(info.delay_num, info.delay_denom));
+        } else if let Some(last) = delays.last_mut() {
+            *last = last.saturating_add(delay_ms(info.delay_num, info.delay_denom));
+        }
+        match (dispose, saved) {
+            (DisposeOp::Background, _) => {
+                for y in r.y..r.y + r.h {
+                    canvas[(y * w + r.x) * 4..(y * w + r.x + r.w) * 4].fill(0);
+                }
+            }
+            (DisposeOp::Previous, Some(saved)) => {
+                for (row, y) in saved.chunks_exact(r.w * 4).zip(r.y..) {
+                    canvas[(y * w + r.x) * 4..(y * w + r.x + r.w) * 4].copy_from_slice(row);
+                }
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    (frames.len() >= 2).then_some(Clip { width: w as u32, height: h as u32, frames, delays_ms: delays })
+}
+
+fn copy_region(canvas: &[u8], w: usize, r: &Region) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    out.try_reserve_exact(r.w * r.h * 4).ok()?;
+    for y in r.y..r.y + r.h {
+        out.extend_from_slice(&canvas[(y * w + r.x) * 4..(y * w + r.x + r.w) * 4]);
+    }
+    Some(out)
+}
+
+/// Puts the frame's pixels (`channels` bytes each) on the canvas, replacing or (`over`) alpha-blending.
+fn paint(canvas: &mut [u8], w: usize, r: &Region, raw: &[u8], channels: usize, over: bool) {
+    for (src_row, y) in raw.chunks_exact(r.w * channels).zip(r.y..) {
+        let dst_row = &mut canvas[(y * w + r.x) * 4..(y * w + r.x + r.w) * 4];
+        for (s, d) in src_row.chunks_exact(channels).zip(dst_row.chunks_exact_mut(4)) {
+            let src = match *s {
+                [l] => [l, l, l, 255],
+                [l, a] => [l, l, l, a],
+                [r, g, b] => [r, g, b, 255],
+                [r, g, b, a] => [r, g, b, a],
+                _ => return,
+            };
+            let sa = src[3] as u32;
+            if !over || sa == 255 {
+                d.copy_from_slice(&src);
+            } else if sa > 0 {
+                // Straight-alpha "over", all scaled by 255 * 255.
+                let da = d[3] as u32 * (255 - sa);
+                let a = sa * 255 + da;
+                for i in 0..3 {
+                    d[i] = ((src[i] as u32 * sa * 255 + d[i] as u32 * da + a / 2) / a) as u8;
+                }
+                d[3] = ((a + 127) / 255) as u8;
+            }
+        }
+    }
+}
+
+/// The canvas over `bg` as XRGB pixels.
+fn flatten(canvas: &[u8], bg: Rgb) -> Option<Vec<u32>> {
+    let mut out = Vec::new();
+    out.try_reserve_exact(canvas.len() / 4).ok()?;
+    let mix = |s: u8, b: u8, a: u32| (s as u32 * a + b as u32 * (255 - a) + 127) / 255;
+    out.extend(canvas.chunks_exact(4).map(|p| {
+        let a = p[3] as u32;
+        mix(p[0], bg.0, a) << 16 | mix(p[1], bg.1, a) << 8 | mix(p[2], bg.2, a)
+    }));
+    Some(out)
+}
+
 fn check_size(w: usize, h: usize) -> Result<(), String> {
     if w > MAX_IMAGE_W as usize || h > MAX_IMAGE_H as usize {
         return Err(format!("image is {w}x{h}, at most {MAX_IMAGE_W}x{MAX_IMAGE_H} allowed"));
@@ -253,10 +483,19 @@ fn to_rgba(w: usize, h: usize, space: ColorSpace, pixels: &[u8]) -> Result<Image
 /// per output size, e.g. for the background.
 pub fn scale_into(img: &Image, fit: Fit, w: u32, h: u32, bg: Rgb) -> Canvas {
     let mut c = Canvas::new(w, h, bg);
-    let (iw, ih, cw, ch) = (img.width as i64, img.height as i64, w as i64, h as i64);
-    if iw == 0 || ih == 0 {
+    if img.width == 0 || img.height == 0 {
         return c;
     }
+    let (x, y, dw, dh) = placement(img.width, img.height, w, h, fit);
+    let at = PxRect { x: x as i32, y: y as i32, w: dw as i32, h: dh as i32 };
+    draw_image(&mut c, img, at);
+    c
+}
+
+/// Where an `iw` x `ih` image goes on a `cw` x `ch` canvas placed as `fit` says: `(x, y, w, h)`,
+/// centred, possibly larger than the canvas. The image must not be empty.
+pub(crate) fn placement(iw: u32, ih: u32, cw: u32, ch: u32, fit: Fit) -> (i64, i64, i64, i64) {
+    let (iw, ih, cw, ch) = (iw.max(1) as i64, ih.max(1) as i64, cw as i64, ch as i64);
     // Size of the drawn image; `wider` when its aspect ratio is wider than the canvas's.
     let wider = iw * ch > ih * cw;
     let (dw, dh) = match fit {
@@ -266,9 +505,7 @@ pub fn scale_into(img: &Image, fit: Fit, w: u32, h: u32, bg: Rgb) -> Canvas {
         Fit::Fit | Fit::Fill if wider == (fit == Fit::Fit) => (cw, (ih * cw + iw / 2) / iw),
         Fit::Fit | Fit::Fill => ((iw * ch + ih / 2) / ih, ch),
     };
-    let at = PxRect { x: ((cw - dw) / 2) as i32, y: ((ch - dh) / 2) as i32, w: dw as i32, h: dh as i32 };
-    draw_image(&mut c, img, at);
-    c
+    ((cw - dw) / 2, (ch - dh) / 2, dw, dh)
 }
 
 /// Draws `img` scaled to `at` (bilinear), alpha-blended over the canvas.
@@ -527,17 +764,18 @@ mod tests {
         !crc
     }
 
-    /// A PNG with an uncompressed (stored) zlib stream; `rows` are the raw scanlines without filter bytes.
-    fn make_png(w: u32, h: u32, colour_type: u8, depth: u8, extra: &[(&[u8; 4], Vec<u8>)], rows: &[Vec<u8>]) -> Vec<u8> {
-        fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
-            out.extend_from_slice(&(data.len() as u32).to_be_bytes());
-            let start = out.len();
-            out.extend_from_slice(kind);
-            out.extend_from_slice(data);
-            let crc = crc32(&out[start..]);
-            out.extend_from_slice(&crc.to_be_bytes());
-        }
-        let raw: Vec<u8> = rows.iter().flat_map(|r| std::iter::once(0).chain(r.iter().copied())).collect();
+    fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        let start = out.len();
+        out.extend_from_slice(kind);
+        out.extend_from_slice(data);
+        let crc = crc32(&out[start..]);
+        out.extend_from_slice(&crc.to_be_bytes());
+    }
+
+    /// A zlib stream of one stored (uncompressed) block holding `rows`, each after a 0 filter byte.
+    fn zlib_stored<R: AsRef<[u8]>>(rows: &[R]) -> Vec<u8> {
+        let raw: Vec<u8> = rows.iter().flat_map(|r| std::iter::once(0).chain(r.as_ref().iter().copied())).collect();
         let (mut s1, mut s2) = (1u32, 0u32);
         for &b in &raw {
             s1 = (s1 + b as u32) % 65521;
@@ -548,18 +786,229 @@ mod tests {
         z.extend_from_slice(&(!(raw.len() as u16)).to_le_bytes());
         z.extend_from_slice(&raw);
         z.extend_from_slice(&((s2 << 16) | s1).to_be_bytes());
-        let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+        z
+    }
+
+    fn ihdr(w: u32, h: u32, depth: u8, colour_type: u8) -> Vec<u8> {
         let mut ihdr = Vec::new();
         ihdr.extend_from_slice(&w.to_be_bytes());
         ihdr.extend_from_slice(&h.to_be_bytes());
         ihdr.extend_from_slice(&[depth, colour_type, 0, 0, 0]);
-        chunk(&mut out, b"IHDR", &ihdr);
+        ihdr
+    }
+
+    /// A PNG with an uncompressed (stored) zlib stream; `rows` are the raw scanlines without filter bytes.
+    fn make_png(w: u32, h: u32, colour_type: u8, depth: u8, extra: &[(&[u8; 4], Vec<u8>)], rows: &[Vec<u8>]) -> Vec<u8> {
+        let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+        chunk(&mut out, b"IHDR", &ihdr(w, h, depth, colour_type));
         for (kind, data) in extra {
             chunk(&mut out, kind, data);
         }
-        chunk(&mut out, b"IDAT", &z);
+        chunk(&mut out, b"IDAT", &zlib_stored(rows));
         chunk(&mut out, b"IEND", &[]);
         out
+    }
+
+    /// One APNG frame: its region, delay `num / den` s, dispose and blend ops, and its pixels
+    /// (`bpp` bytes each, row by row).
+    struct Fr {
+        w: u32,
+        h: u32,
+        x: u32,
+        y: u32,
+        num: u16,
+        den: u16,
+        dispose: u8,
+        blend: u8,
+        px: Vec<u8>,
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn fr(w: u32, h: u32, x: u32, y: u32, delay_ms: u16, dispose: u8, blend: u8, px: Vec<u8>) -> Fr {
+        Fr { w, h, x, y, num: delay_ms, den: 1000, dispose, blend, px }
+    }
+
+    /// An APNG of `colour_type` (8 bits); `default` is a still image shown by plain PNG viewers and
+    /// not part of the animation; without it the first frame is the IDAT.
+    fn make_apng(w: u32, h: u32, colour_type: u8, default: Option<Vec<u8>>, frames: &[Fr]) -> Vec<u8> {
+        let bpp = match colour_type {
+            0 => 1,
+            4 => 2,
+            2 => 3,
+            _ => 4,
+        };
+        let rows = |fw: u32, px: &[u8]| -> Vec<Vec<u8>> { px.chunks((fw as usize).saturating_mul(bpp).clamp(1, px.len().max(1))).map(<[u8]>::to_vec).collect() };
+        let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+        chunk(&mut out, b"IHDR", &ihdr(w, h, 8, colour_type));
+        let mut actl = (frames.len() as u32).to_be_bytes().to_vec();
+        actl.extend_from_slice(&0u32.to_be_bytes());
+        chunk(&mut out, b"acTL", &actl);
+        if let Some(px) = &default {
+            chunk(&mut out, b"IDAT", &zlib_stored(&rows(w, px)));
+        }
+        let mut seq = 0u32;
+        for (i, f) in frames.iter().enumerate() {
+            let mut fctl = seq.to_be_bytes().to_vec();
+            seq += 1;
+            for v in [f.w, f.h, f.x, f.y] {
+                fctl.extend_from_slice(&v.to_be_bytes());
+            }
+            fctl.extend_from_slice(&f.num.to_be_bytes());
+            fctl.extend_from_slice(&f.den.to_be_bytes());
+            fctl.extend_from_slice(&[f.dispose, f.blend]);
+            chunk(&mut out, b"fcTL", &fctl);
+            let z = zlib_stored(&rows(f.w, &f.px));
+            if i == 0 && default.is_none() {
+                chunk(&mut out, b"IDAT", &z);
+            } else {
+                let mut fdat = seq.to_be_bytes().to_vec();
+                seq += 1;
+                fdat.extend_from_slice(&z);
+                chunk(&mut out, b"fdAT", &fdat);
+            }
+        }
+        chunk(&mut out, b"IEND", &[]);
+        out
+    }
+
+    const BGC: Rgb = Rgb(0x10, 0x20, 0x30);
+    const BGX: u32 = 0x102030;
+
+    #[test]
+    fn apng_frames_are_composited_over_the_background() {
+        let f0 = vec![255, 0, 0, 255, 9, 9, 9, 0, 0, 0, 255, 128, 0, 255, 0, 255];
+        let png = make_apng(2, 2, 6, None, &[
+            Fr { w: 2, h: 2, x: 0, y: 0, num: 1, den: 10, dispose: 0, blend: 0, px: f0 },
+            // Over: white on the bottom right.
+            Fr { w: 1, h: 1, x: 1, y: 1, num: 0, den: 0, dispose: 0, blend: 1, px: vec![255, 255, 255, 255] },
+            // Source: a transparent pixel replaces the red.
+            Fr { w: 1, h: 1, x: 0, y: 0, num: 1, den: 100, dispose: 0, blend: 0, px: vec![0, 0, 0, 0] },
+            // Over with a transparent pixel changes nothing; 7/0 is 7/100 s.
+            Fr { w: 1, h: 1, x: 1, y: 0, num: 7, den: 0, dispose: 0, blend: 1, px: vec![255, 255, 255, 0] },
+        ]);
+        let clip = decode_clip(&png, BGC).expect("animated");
+        assert_eq!((clip.width, clip.height), (2, 2));
+        // Blue at alpha 128 over the background colour.
+        let half_blue = 0x081098;
+        assert_eq!(clip.frames, [
+            vec![0xff0000, BGX, half_blue, 0x00ff00],
+            vec![0xff0000, BGX, half_blue, 0xffffff],
+            vec![BGX, BGX, half_blue, 0xffffff],
+            vec![BGX, BGX, half_blue, 0xffffff],
+        ]);
+        // 1/10 s; a zero delay shows 100 ms; 1/100 s is raised to 20 ms; a zero denominator means 1/100.
+        assert_eq!(clip.delays_ms, [100, 100, 20, 70]);
+        // The still image is the first frame, as before.
+        let still = decode_image(&png).unwrap();
+        assert_eq!(&still.rgba[..4], [255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn apng_dispose_ops() {
+        let red = [255, 0, 0, 255].repeat(4);
+        let png = make_apng(2, 2, 6, None, &[
+            fr(2, 2, 0, 0, 100, 0, 0, red),
+            // White top left, cleared to transparent afterwards.
+            fr(1, 1, 0, 0, 100, 1, 0, vec![255, 255, 255, 255]),
+            // Green top right, put back to red afterwards.
+            fr(1, 1, 1, 0, 100, 2, 0, vec![0, 255, 0, 255]),
+            fr(1, 1, 1, 1, 100, 0, 0, vec![0, 0, 255, 255]),
+        ]);
+        let clip = decode_clip(&png, BGC).unwrap();
+        let (r, w, g, b) = (0xff0000, 0xffffff, 0x00ff00, 0x0000ff);
+        assert_eq!(clip.frames, [vec![r, r, r, r], vec![w, r, r, r], vec![BGX, g, r, r], vec![BGX, r, r, b]]);
+        // Previous on the first frame counts as Background.
+        let png = make_apng(1, 1, 6, None, &[fr(1, 1, 0, 0, 100, 2, 0, vec![255, 0, 0, 255]), fr(1, 1, 0, 0, 100, 0, 1, vec![0, 0, 0, 0])]);
+        assert_eq!(decode_clip(&png, BGC).unwrap().frames, [vec![r], vec![BGX]]);
+    }
+
+    #[test]
+    fn apng_default_image_and_other_colour_types() {
+        // A still default image before the animation is not one of its frames.
+        let png = make_apng(1, 2, 0, Some(vec![0, 0]), &[fr(1, 2, 0, 0, 50, 0, 0, vec![10, 20]), fr(1, 1, 0, 1, 50, 0, 0, vec![30])]);
+        let clip = decode_clip(&png, BGC).unwrap();
+        assert_eq!(clip.frames, [vec![0x0a0a0a, 0x141414], vec![0x0a0a0a, 0x1e1e1e]]);
+        assert_eq!(decode_image(&png).unwrap().rgba, [0, 0, 0, 255, 0, 0, 0, 255]);
+        // RGB and grey + alpha.
+        let png = make_apng(1, 1, 2, None, &[fr(1, 1, 0, 0, 50, 0, 0, vec![1, 2, 3]), fr(1, 1, 0, 0, 50, 0, 0, vec![4, 5, 6])]);
+        assert_eq!(decode_clip(&png, BGC).unwrap().frames, [vec![0x010203], vec![0x040506]]);
+        let png = make_apng(1, 1, 4, None, &[fr(1, 1, 0, 0, 50, 0, 0, vec![200, 255]), fr(1, 1, 0, 0, 50, 0, 0, vec![200, 0])]);
+        assert_eq!(decode_clip(&png, BGC).unwrap().frames, [vec![0xc8c8c8], vec![BGX]]);
+    }
+
+    #[test]
+    fn stills_are_not_clips() {
+        assert!(decode_clip(&fixture("rgb4x4.png").unwrap(), BGC).is_none());
+        assert!(decode_clip(&fixture("solid4x4.jpg").unwrap(), BGC).is_none());
+        let one = make_apng(1, 1, 6, None, &[fr(1, 1, 0, 0, 50, 0, 0, vec![1, 2, 3, 255])]);
+        assert!(decode_clip(&one, BGC).is_none());
+        assert!(decode_image(&one).is_ok());
+    }
+
+    #[test]
+    fn apng_frames_dropped_evenly_past_the_cap() {
+        let frames: Vec<Fr> = (0..4u8).map(|i| fr(2, 2, 0, 0, 100 * (i as u16 + 1), 0, 0, [i, 0, 0, 255].repeat(4))).collect();
+        let png = make_apng(2, 2, 6, None, &frames);
+        let frame = |i: u32| vec![i << 16; 4];
+        let all = decode_clip_capped(&png, BGC, 64).unwrap();
+        assert_eq!((all.frames.len(), all.delays_ms), (4, vec![100, 200, 300, 400]));
+        // 16 bytes a frame: room for two, then three.
+        let two = decode_clip_capped(&png, BGC, 47).unwrap();
+        assert_eq!((two.frames, two.delays_ms), (vec![frame(0), frame(2)], vec![300, 700]));
+        let three = decode_clip_capped(&png, BGC, 48).unwrap();
+        assert_eq!((three.frames, three.delays_ms), (vec![frame(0), frame(2), frame(3)], vec![300, 300, 400]));
+        // Fewer than two: the still image.
+        assert!(decode_clip_capped(&png, BGC, 31).is_none());
+    }
+
+    #[test]
+    fn hostile_apngs_do_not_panic() {
+        let good = make_apng(2, 2, 6, None, &[fr(2, 2, 0, 0, 100, 0, 0, vec![7; 16]), fr(1, 1, 1, 1, 100, 1, 1, vec![9; 4])]);
+        assert!(decode_clip(&good, BGC).is_some());
+        for n in 0..good.len() {
+            let _ = decode_clip(&good[..n], BGC);
+        }
+        // A frame outside the image, or vast, or empty.
+        for (w, h, x, y) in [(2, 2, 1, 0), (1, 1, 2, 0), (u32::MAX, 1, 0, 0), (1, u32::MAX, 0, 0), (1, 1, u32::MAX, u32::MAX), (0, 1, 0, 0)] {
+            let png = make_apng(2, 2, 6, None, &[fr(2, 2, 0, 0, 100, 0, 0, vec![7; 16]), Fr { w, h, x, y, num: 1, den: 1, dispose: 0, blend: 0, px: vec![9; 4] }]);
+            assert!(decode_clip(&png, BGC).is_none(), "{w}x{h}+{x}+{y}");
+        }
+        // Frame data shorter than the frame.
+        let png = make_apng(2, 2, 6, None, &[fr(2, 2, 0, 0, 100, 0, 0, vec![7; 16]), fr(2, 2, 0, 0, 100, 0, 0, vec![9; 4])]);
+        assert!(decode_clip(&png, BGC).is_none());
+        // An image larger than allowed.
+        let mut big = good.clone();
+        big[16..20].copy_from_slice(&5000u32.to_be_bytes());
+        let crc = crc32(&big[12..29]).to_be_bytes();
+        big[29..33].copy_from_slice(&crc);
+        assert!(decode_clip(&big, BGC).is_none());
+        // Many tiny frames are capped.
+        let many: Vec<Fr> = (0..3000).map(|_| fr(1, 1, 0, 0, 20, 0, 0, vec![1, 2, 3, 255])).collect();
+        let clip = decode_clip(&make_apng(1, 1, 6, None, &many), BGC).unwrap();
+        assert_eq!(clip.frames.len(), MAX_CLIP_FRAMES);
+        assert_eq!(clip.delays_ms.iter().sum::<u32>(), 3000 * 20);
+    }
+
+    #[test]
+    fn animated_background_loads_as_a_clip() {
+        let png = make_apng(2, 1, 6, None, &[fr(2, 1, 0, 0, 100, 0, 0, [255, 0, 0, 255].repeat(2)), fr(2, 1, 0, 0, 100, 0, 0, [0, 0, 255, 255].repeat(2))]);
+        let read = |name: &str| if name.ends_with(".apng") { Some(png.clone()) } else { fixture(name) };
+        let t = theme("anim.apng", &[("windows", "icon.apng")]);
+        let (mut a, problems) = Assets::load(&t, &read);
+        assert_eq!(problems, []);
+        let clip = a.clip("anim.apng").expect("clip");
+        assert_eq!(clip.frames, [vec![0xff0000; 2], vec![0x0000ff; 2]]);
+        assert_eq!(a.image("anim.apng").unwrap().rgba, [255, 0, 0, 255].repeat(2), "the first frame");
+        // Icons stay still.
+        assert!(a.clip("icon.apng").is_none() && a.image("icon.apng").is_some());
+        assert!(a.clip("rgb4x4.png").is_none());
+        // Releasing the background frees the still image; the clip is still drawn every frame.
+        a.release_background(&t);
+        assert!(a.image("anim.apng").is_none());
+        assert!(a.clip("anim.apng").is_some());
+        // A still background has no clip.
+        let (a, _) = Assets::load(&theme("rgb4x4.png", &[]), &fixture);
+        assert!(a.clip("rgb4x4.png").is_none());
     }
 
     #[test]
@@ -706,10 +1155,3 @@ mod tests {
     }
 }
 
-impl Assets {
-    /// The frames of `name` when it is an animated image.
-    pub fn clip(&self, name: &str) -> Option<&crate::clip::Clip> {
-        let _ = name;
-        None
-    }
-}
