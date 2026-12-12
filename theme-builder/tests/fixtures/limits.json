@@ -1,0 +1,18 @@
+{
+  "iconClasses": [
+    "windows",
+    "cachyos",
+    "arch",
+    "linux",
+    "grub",
+    "firmware",
+    "reboot"
+  ],
+  "maxFonts": 8,
+  "minText": 8,
+  "maxText": 200,
+  "maxImageW": 3840,
+  "maxImageH": 2160,
+  "maxImageBytes": 20971520,
+  "maxFontBytes": 20971520
+}

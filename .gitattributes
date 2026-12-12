@@ -1,0 +1,5 @@
+# Shipped as-is: the bundled font and its licence must match the dejavu-fonts-ttf copies byte for byte.
+src-tauri/resources/* -text
+
+# Test fixtures are compared byte for byte (and the DejaVu licence ships with its font).
+bootloader/nova-render/tests/fixtures/* -text

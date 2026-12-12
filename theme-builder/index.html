@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Nova Boot Theme Builder</title>
+    <link rel="stylesheet" href="/src/style.css" />
+    <script type="module" src="/src/main.ts"></script>
+  </head>
+
+  <body>
+    <section id="start" class="start" hidden>
+      <div class="start-box">
+        <h1>Nova Boot Theme Builder</h1>
+        <p class="secondary">Design the boot menu your bootloader shows. Start from a background image, or open a theme folder you saved before.</p>
+        <div class="start-actions">
+          <button id="start-new" type="button" class="primary">New theme</button>
+          <button id="start-open" type="button">Open theme</button>
+        </div>
+        <p id="start-status" class="status" role="status"></p>
+      </div>
+    </section>
+
+    <section id="editor" class="editor" hidden>
+      <header class="topbar">
+        <span class="app-name">Nova Boot Theme Builder</span>
+        <span id="theme-name" class="secondary"></span>
+        <span class="spacer"></span>
+        <button id="top-new" type="button">New</button>
+        <button id="top-open" type="button">Open</button>
+        <button id="top-font" type="button">Add font…</button>
+        <button id="top-save" type="button" title="Ctrl+S">Save</button>
+        <button id="top-export" type="button">Export</button>
+        <label class="secondary">Preview size <select id="preview-size"></select></label>
+      </header>
+      <section id="problems" class="problems" aria-label="Problems" hidden>
+        <ul id="problem-list"></ul>
+      </section>
+      <aside class="panel elements">
+        <h2>Elements</h2>
+        <ul id="element-list"></ul>
+      </aside>
+      <main class="stage">
+        <canvas id="preview" aria-label="Boot screen preview"></canvas>
+      </main>
+      <aside class="panel properties">
+        <h2>Properties</h2>
+      </aside>
+      <footer id="editor-status" class="statusbar status" role="status"></footer>
+    </section>
+  </body>
+</html>

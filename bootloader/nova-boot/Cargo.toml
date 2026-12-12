@@ -1,0 +1,9 @@
+[package]
+name = "nova-boot"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+nova-core = { path = "../nova-core" }
+nova-render = { path = "../nova-render" }
+uefi = { version = "0.42.0", features = ["alloc", "global_allocator", "panic_handler"] }

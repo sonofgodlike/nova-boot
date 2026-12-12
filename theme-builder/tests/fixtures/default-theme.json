@@ -1,0 +1,83 @@
+{
+  "version": 1,
+  "background": {
+    "image": "background.png",
+    "fit": "fill",
+    "color": "#000000",
+    "dim": 0
+  },
+  "fonts": [
+    {
+      "file": "DejaVuSans.ttf",
+      "family": "DejaVu Sans"
+    }
+  ],
+  "menu": {
+    "rect": {
+      "x": {
+        "pct": 30,
+        "px": 0
+      },
+      "y": {
+        "pct": 35,
+        "px": 0
+      },
+      "w": {
+        "pct": 40,
+        "px": 0
+      },
+      "h": {
+        "pct": 40,
+        "px": 0
+      }
+    },
+    "layout": "list",
+    "item_height": 48,
+    "spacing": 8,
+    "font": "DejaVu Sans",
+    "size": 24,
+    "color": "#ffffff",
+    "selected_color": "#000000",
+    "highlight": {
+      "color": "#ffffff",
+      "opacity": 100,
+      "radius": 8,
+      "padding": 8
+    },
+    "panel": null,
+    "icon_size": 32,
+    "show_icons": true
+  },
+  "title": {
+    "text": "Choose a system",
+    "x": {
+      "pct": 50,
+      "px": 0
+    },
+    "y": {
+      "pct": 20,
+      "px": 0
+    },
+    "font": "DejaVu Sans",
+    "size": 36,
+    "color": "#ffffff",
+    "align": "center"
+  },
+  "countdown": {
+    "text": "Starting in %d s",
+    "x": {
+      "pct": 50,
+      "px": 0
+    },
+    "y": {
+      "pct": 80,
+      "px": 0
+    },
+    "font": "DejaVu Sans",
+    "size": 20,
+    "color": "#ffffff",
+    "align": "center"
+  },
+  "hint": null,
+  "icons": {}
+}

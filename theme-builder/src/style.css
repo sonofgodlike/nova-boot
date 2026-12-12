@@ -1,0 +1,340 @@
+/* Black, white and greys only: no colour, no shadows, no gradients. */
+:root {
+  --bg: #000;
+  --panel: #0b0b0b;
+  --border: #2a2a2a;
+  --text: #fff;
+  --secondary: #9a9a9a;
+  font-family: "Segoe UI", system-ui, sans-serif;
+  font-size: 13px;
+  color: var(--text);
+  background: var(--bg);
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--text);
+}
+
+[hidden] {
+  display: none !important;
+}
+
+h1 {
+  font-size: 22px;
+  font-weight: 600;
+  margin: 0 0 8px;
+}
+
+h2 {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--secondary);
+  margin: 0 0 8px;
+}
+
+.secondary {
+  color: var(--secondary);
+}
+
+.status {
+  white-space: pre-line;
+  color: var(--secondary);
+}
+
+button,
+select {
+  font: inherit;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--text);
+  border-radius: 3px;
+  padding: 5px 12px;
+  cursor: pointer;
+}
+
+button.primary {
+  background: var(--text);
+  color: var(--bg);
+}
+
+button:disabled {
+  color: var(--secondary);
+  border-color: var(--border);
+  cursor: default;
+}
+
+input {
+  font: inherit;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--secondary);
+  border-radius: 3px;
+  padding: 3px 6px;
+}
+
+input[type="color"] {
+  width: 44px;
+  height: 24px;
+  padding: 1px;
+  cursor: pointer;
+}
+
+input[type="checkbox"],
+input[type="radio"] {
+  accent-color: var(--text);
+  margin: 0;
+}
+
+button:focus-visible,
+select:focus-visible,
+input:focus-visible,
+canvas:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
+}
+
+select {
+  padding: 3px 6px;
+}
+
+option {
+  background: var(--panel);
+  color: var(--text);
+}
+
+/* Start screen */
+.start {
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.start-box {
+  width: 420px;
+  padding: 28px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+}
+
+.start-actions {
+  display: flex;
+  gap: 10px;
+  margin: 20px 0 8px;
+}
+
+.start-actions button {
+  padding: 8px 18px;
+}
+
+/* Editor */
+.editor {
+  height: 100%;
+  display: grid;
+  grid-template-columns: 200px 1fr 260px;
+  grid-template-rows: auto auto 1fr auto;
+  grid-template-areas:
+    "top top top"
+    "problems problems problems"
+    "elements stage properties"
+    "status status status";
+}
+
+.topbar {
+  grid-area: top;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 12px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+}
+
+.app-name {
+  font-weight: 600;
+}
+
+/* Problems with the theme, in plain words, under the top bar. */
+.problems {
+  grid-area: problems;
+  max-height: 120px;
+  overflow: auto;
+  padding: 6px 12px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--text);
+}
+
+#problem-list {
+  margin: 0;
+  padding-left: 18px;
+}
+
+#problem-list li {
+  margin: 2px 0;
+}
+
+.spacer {
+  flex: 1;
+}
+
+.panel {
+  background: var(--panel);
+  padding: 12px;
+  overflow: auto;
+}
+
+.elements {
+  grid-area: elements;
+  border-right: 1px solid var(--border);
+}
+
+.properties {
+  grid-area: properties;
+  border-left: 1px solid var(--border);
+}
+
+#element-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+button.element {
+  width: 100%;
+  text-align: left;
+  border-color: transparent;
+  background: transparent;
+  margin-bottom: 2px;
+}
+
+button.element[aria-pressed="true"] {
+  border-color: var(--text);
+}
+
+.stage {
+  grid-area: stage;
+  min-width: 0;
+  min-height: 0;
+  padding: 16px;
+  display: flex;
+}
+
+/* The frame keeps its own pixel size and is scaled to fit, letterboxed. */
+#preview {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  outline: 1px solid var(--border);
+  outline-offset: -1px;
+}
+
+.statusbar {
+  grid-area: status;
+  min-height: 26px;
+  padding: 4px 12px;
+  background: var(--panel);
+  border-top: 1px solid var(--border);
+}
+
+/* Properties panel */
+h2.section {
+  margin-top: 20px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+h3 {
+  font-size: 12px;
+  font-weight: 600;
+  margin: 14px 0 6px;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-bottom: 8px;
+}
+
+.inputs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.inputs input[type="number"] {
+  width: 72px;
+}
+
+.inputs .file {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.inputs button {
+  padding: 3px 8px;
+}
+
+.inputs input[type="text"],
+.inputs select {
+  flex: 1;
+  min-width: 0;
+}
+
+.check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.note {
+  margin: 0 0 8px;
+}
+
+.entries {
+  list-style: none;
+  margin: 0 0 8px;
+  padding: 0;
+}
+
+.entry {
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.entry-line {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.entry-line + .entry-line {
+  margin-top: 4px;
+}
+
+.entry-line input[type="text"],
+.entry-line select {
+  flex: 1;
+  min-width: 0;
+}
+
+.entry-line button {
+  padding: 3px 6px;
+}
+
+.properties > button {
+  margin-bottom: 8px;
+}

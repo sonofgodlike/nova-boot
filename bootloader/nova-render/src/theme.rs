@@ -1,0 +1,529 @@
+//! Theme file format (`theme.json`) and its validation.
+//!
+//! Lengths are `pct% of the axis + px`, colours are `"#rrggbb"`. Unknown fields are ignored so
+//! newer themes still load on older bootloaders.
+
+use alloc::collections::BTreeMap;
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+use serde::de::{self, Deserializer};
+use serde::ser::Serializer;
+use serde::{Deserialize, Serialize};
+
+pub const ICON_CLASSES: [&str; 7] = ["windows", "cachyos", "arch", "linux", "grub", "firmware", "reboot"];
+pub const MAX_FONTS: usize = 8;
+pub const MIN_TEXT: u16 = 8;
+pub const MAX_TEXT: u16 = 200;
+pub const MAX_IMAGE_W: u32 = 3840;
+pub const MAX_IMAGE_H: u32 = 2160;
+pub const MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
+pub const MAX_FONT_BYTES: usize = 20 * 1024 * 1024;
+/// Largest theme.json read, by the bootloader and the theme builder.
+pub const MAX_THEME_BYTES: usize = 1024 * 1024;
+
+/// `pct`% of the axis length plus `px` pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Len {
+    pub pct: f32,
+    pub px: i32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Rect {
+    pub x: Len,
+    pub y: Len,
+    pub w: Len,
+    pub h: Len,
+}
+
+/// Serialised as `"#rrggbb"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rgb(pub u8, pub u8, pub u8);
+
+impl Rgb {
+    fn parse(s: &str) -> Option<Rgb> {
+        let h = s.strip_prefix('#')?;
+        if h.len() != 6 || !h.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        let v = u32::from_str_radix(h, 16).ok()?;
+        Some(Rgb((v >> 16) as u8, (v >> 8) as u8, v as u8))
+    }
+}
+
+impl Serialize for Rgb {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&format!("#{:02x}{:02x}{:02x}", self.0, self.1, self.2))
+    }
+}
+
+impl<'de> Deserialize<'de> for Rgb {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        Rgb::parse(&s).ok_or_else(|| de::Error::custom(format!("expected a colour like \"#rrggbb\", got \"{s}\"")))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Fit {
+    Fill,
+    Fit,
+    Stretch,
+    Center,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Align {
+    Left,
+    Center,
+    Right,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MenuLayout {
+    List,
+    Row,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Background {
+    pub image: Option<String>,
+    pub fit: Fit,
+    pub color: Rgb,
+    /// 0-100
+    pub dim: u8,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FontRef {
+    pub file: String,
+    pub family: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename = "Box")]
+pub struct Box_ {
+    pub color: Rgb,
+    /// 0-100
+    pub opacity: u8,
+    pub radius: u16,
+    pub padding: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Menu {
+    pub rect: Rect,
+    pub layout: MenuLayout,
+    pub item_height: u16,
+    pub spacing: u16,
+    pub font: String,
+    pub size: u16,
+    pub color: Rgb,
+    pub selected_color: Rgb,
+    pub highlight: Box_,
+    pub panel: Option<Box_>,
+    pub icon_size: u16,
+    pub show_icons: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TextEl {
+    pub text: String,
+    pub x: Len,
+    pub y: Len,
+    pub font: String,
+    pub size: u16,
+    pub color: Rgb,
+    pub align: Align,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Theme {
+    pub version: u32,
+    pub background: Background,
+    #[serde(default)]
+    pub fonts: Vec<FontRef>,
+    pub menu: Menu,
+    pub title: Option<TextEl>,
+    pub countdown: Option<TextEl>,
+    pub hint: Option<TextEl>,
+    /// Icon class (one of [`ICON_CLASSES`]) to image file name.
+    #[serde(default)]
+    pub icons: BTreeMap<String, String>,
+}
+
+/// One thing wrong with a theme; `path` is like `menu.size` (empty for whole-file errors).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Problem {
+    pub path: String,
+    pub message: String,
+}
+
+fn problem(path: &str, message: impl Into<String>) -> Problem {
+    Problem { path: path.to_string(), message: message.into() }
+}
+
+/// Parses `theme.json` text and validates it. Never panics on malformed input.
+pub fn parse_theme(json: &str) -> Result<Theme, Vec<Problem>> {
+    let mut de = serde_json::Deserializer::from_str(json);
+    let theme: Theme = serde_path_to_error::deserialize(&mut de).map_err(|e| {
+        let path = e.path().to_string();
+        let path = if path == "." { String::new() } else { path };
+        alloc::vec![Problem { path, message: e.inner().to_string() }]
+    })?;
+    let problems = validate(&theme);
+    if problems.is_empty() {
+        Ok(theme)
+    } else {
+        Err(problems)
+    }
+}
+
+/// True when a part of `name` is a Windows device name (CON, PRN, AUX, NUL, COM0-9, LPT0-9, and
+/// COM/LPT with ¹ ² ³), in any case and with any extension.
+pub fn is_reserved_name(name: &str) -> bool {
+    name.split(['/', '\\']).any(|part| {
+        // Windows ignores the extension and trailing spaces: "con.png" and "CON .txt" are CON too.
+        let base = part.split('.').next().unwrap_or(part).trim_end_matches(' ').to_ascii_uppercase();
+        let numbered = |prefix: &str| {
+            {
+                // Windows reserves COM0-9 and LPT0-9, and the superscripts 1-3 as digits too.
+                let mut digit = base.strip_prefix(prefix).map(str::chars);
+                digit.as_mut().and_then(|d| d.next()).is_some_and(|c| c.is_ascii_digit() || "¹²³".contains(c))
+                    && digit.and_then(|mut d| d.next()).is_none()
+            }
+        };
+        matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL") || numbered("COM") || numbered("LPT")
+    })
+}
+
+fn check_file(out: &mut Vec<Problem>, path: &str, name: &str) {
+    let bad = name.is_empty()
+        || name.starts_with('/')
+        || name.starts_with('\\')
+        || name.contains(':')
+        || name.split(['/', '\\']).any(|part| part == "..");
+    if bad {
+        out.push(problem(path, format!("\"{name}\" must be a relative file name without \"..\" or \":\"")));
+    } else if is_reserved_name(name) {
+        out.push(problem(path, format!("\"{name}\" is a Windows device name (like CON or NUL), not a file name")));
+    } else if let Some(c) = name.chars().find(|&c| !fat_can_hold(c)) {
+        out.push(problem(path, format!("\"{name}\" has a character the boot drive cannot hold in a file name ({c:?})")));
+    }
+}
+
+/// Whether `c` can be in a file name the bootloader opens: UEFI passes names as UCS-2 (no characters
+/// above U+FFFF), and FAT refuses control characters and `<>"|?*` (`:` and the separators are
+/// checked separately).
+pub fn fat_can_hold(c: char) -> bool {
+    (c as u32) <= 0xFFFF && !c.is_control() && !"<>\"|?*".contains(c)
+}
+
+fn check_percent(out: &mut Vec<Problem>, path: &str, v: u8) {
+    if v > 100 {
+        out.push(problem(path, format!("{v} is out of range, expected 0-100")));
+    }
+}
+
+fn check_size(out: &mut Vec<Problem>, path: &str, v: u16) {
+    if !(MIN_TEXT..=MAX_TEXT).contains(&v) {
+        out.push(problem(path, format!("{v} is out of range, expected {MIN_TEXT}-{MAX_TEXT}")));
+    }
+}
+
+fn check_font(out: &mut Vec<Problem>, path: &str, t: &Theme, family: &str) {
+    if !t.fonts.iter().any(|f| f.family == family) {
+        out.push(problem(path, format!("font \"{family}\" is not listed in fonts")));
+    }
+}
+
+fn check_len(out: &mut Vec<Problem>, path: &str, l: &Len) {
+    if !l.pct.is_finite() {
+        out.push(problem(path, "must be a finite number"));
+    }
+}
+
+fn check_box(out: &mut Vec<Problem>, path: &str, b: &Box_) {
+    check_percent(out, &format!("{path}.opacity"), b.opacity);
+}
+
+fn check_text(out: &mut Vec<Problem>, path: &str, t: &Theme, el: &Option<TextEl>) {
+    if let Some(el) = el {
+        check_len(out, &format!("{path}.x"), &el.x);
+        check_len(out, &format!("{path}.y"), &el.y);
+        check_size(out, &format!("{path}.size"), el.size);
+        check_font(out, &format!("{path}.font"), t, &el.font);
+    }
+}
+
+/// Semantic checks on an already-parsed theme.
+pub fn validate(t: &Theme) -> Vec<Problem> {
+    let mut out = Vec::new();
+    if t.version != 1 {
+        out.push(problem("version", format!("unsupported version {}, expected 1", t.version)));
+    }
+    if let Some(img) = &t.background.image {
+        check_file(&mut out, "background.image", img);
+    }
+    check_percent(&mut out, "background.dim", t.background.dim);
+    if t.fonts.len() > MAX_FONTS {
+        out.push(problem("fonts", format!("{} fonts, at most {MAX_FONTS} allowed", t.fonts.len())));
+    }
+    for (i, f) in t.fonts.iter().enumerate() {
+        check_file(&mut out, &format!("fonts[{i}].file"), &f.file);
+    }
+    check_len(&mut out, "menu.rect.x", &t.menu.rect.x);
+    check_len(&mut out, "menu.rect.y", &t.menu.rect.y);
+    check_len(&mut out, "menu.rect.w", &t.menu.rect.w);
+    check_len(&mut out, "menu.rect.h", &t.menu.rect.h);
+    check_size(&mut out, "menu.size", t.menu.size);
+    check_font(&mut out, "menu.font", t, &t.menu.font);
+    check_box(&mut out, "menu.highlight", &t.menu.highlight);
+    if let Some(p) = &t.menu.panel {
+        check_box(&mut out, "menu.panel", p);
+    }
+    check_text(&mut out, "title", t, &t.title);
+    check_text(&mut out, "countdown", t, &t.countdown);
+    check_text(&mut out, "hint", t, &t.hint);
+    for (class, file) in &t.icons {
+        if !ICON_CLASSES.contains(&class.as_str()) {
+            out.push(problem(&format!("icons.{class}"), format!("unknown icon class \"{class}\"")));
+        }
+        check_file(&mut out, &format!("icons.{class}"), file);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FULL: &str = r##"{
+        "version": 1,
+        "background": { "image": "bg.png", "fit": "fill", "color": "#102030", "dim": 40 },
+        "fonts": [ { "file": "fonts/Main.ttf", "family": "Main" } ],
+        "menu": {
+            "rect": { "x": {"pct": 25.0, "px": 0}, "y": {"pct": 30.0, "px": -10},
+                      "w": {"pct": 50.0, "px": 0}, "h": {"pct": 40.0, "px": 0} },
+            "layout": "list", "item_height": 48, "spacing": 8, "font": "Main", "size": 24,
+            "color": "#ffffff", "selected_color": "#000000",
+            "highlight": { "color": "#ffcc00", "opacity": 90, "radius": 6, "padding": 4 },
+            "panel": { "color": "#000000", "opacity": 50, "radius": 12, "padding": 16 },
+            "icon_size": 32, "show_icons": true
+        },
+        "title": { "text": "Boot", "x": {"pct": 50.0, "px": 0}, "y": {"pct": 5.0, "px": 0},
+                   "font": "Main", "size": 40, "color": "#eeeeee", "align": "center" },
+        "countdown": null,
+        "icons": { "windows": "icons/win.png", "reboot": "icons/reboot.png" }
+    }"##;
+
+    fn full() -> serde_json::Value {
+        serde_json::from_str(FULL).unwrap()
+    }
+
+    fn parse(v: &serde_json::Value) -> Result<Theme, Vec<Problem>> {
+        parse_theme(&v.to_string())
+    }
+
+    fn paths(r: Result<Theme, Vec<Problem>>) -> Vec<String> {
+        r.unwrap_err().into_iter().map(|p| p.path).collect()
+    }
+
+    #[test]
+    fn parses_full_example() {
+        let t = parse_theme(FULL).unwrap();
+        assert_eq!(t.version, 1);
+        assert_eq!(t.background.image.as_deref(), Some("bg.png"));
+        assert_eq!(t.background.fit, Fit::Fill);
+        assert_eq!(t.background.color, Rgb(0x10, 0x20, 0x30));
+        assert_eq!(t.background.dim, 40);
+        assert_eq!(t.fonts, [FontRef { file: "fonts/Main.ttf".into(), family: "Main".into() }]);
+        assert_eq!(t.menu.rect.y, Len { pct: 30.0, px: -10 });
+        assert_eq!(t.menu.layout, MenuLayout::List);
+        assert_eq!((t.menu.item_height, t.menu.spacing, t.menu.size), (48, 8, 24));
+        assert_eq!(t.menu.selected_color, Rgb(0, 0, 0));
+        assert_eq!(t.menu.highlight, Box_ { color: Rgb(0xff, 0xcc, 0), opacity: 90, radius: 6, padding: 4 });
+        assert_eq!(t.menu.panel.as_ref().unwrap().padding, 16);
+        assert_eq!((t.menu.icon_size, t.menu.show_icons), (32, true));
+        let title = t.title.as_ref().unwrap();
+        assert_eq!((title.text.as_str(), title.size, title.align), ("Boot", 40, Align::Center));
+        assert!(t.countdown.is_none() && t.hint.is_none());
+        assert_eq!(t.icons.get("windows").map(String::as_str), Some("icons/win.png"));
+        // Round-trips through serde.
+        assert_eq!(parse_theme(&serde_json::to_string(&t).unwrap()).unwrap(), t);
+    }
+
+    #[test]
+    fn unknown_fields_ignored() {
+        let mut v = full();
+        v["animation"] = serde_json::json!({ "kind": "fade" });
+        v["menu"]["future"] = serde_json::json!(1);
+        assert!(parse(&v).is_ok());
+    }
+
+    #[test]
+    fn bad_colour() {
+        for bad in ["red", "#12345", "#12345g", "123456"] {
+            let mut v = full();
+            v["menu"]["color"] = bad.into();
+            assert_eq!(paths(parse(&v)), ["menu.color"], "{bad}");
+        }
+        let mut v = full();
+        v["background"]["color"] = "red".into();
+        assert_eq!(paths(parse(&v)), ["background.color"]);
+    }
+
+    #[test]
+    fn opacity_out_of_range() {
+        let mut v = full();
+        v["menu"]["highlight"]["opacity"] = 500.into();
+        // 500 does not fit a u8, so it is rejected while parsing; 101 is caught by validation.
+        assert_eq!(paths(parse(&v)), ["menu.highlight.opacity"]);
+        v["menu"]["highlight"]["opacity"] = 101.into();
+        assert_eq!(paths(parse(&v)), ["menu.highlight.opacity"]);
+        v["menu"]["highlight"]["opacity"] = 100.into();
+        v["menu"]["panel"]["opacity"] = 101.into();
+        assert_eq!(paths(parse(&v)), ["menu.panel.opacity"]);
+        v["menu"]["panel"]["opacity"] = 0.into();
+        v["background"]["dim"] = 101.into();
+        assert_eq!(paths(parse(&v)), ["background.dim"]);
+    }
+
+    #[test]
+    fn font_must_exist() {
+        let mut v = full();
+        v["menu"]["font"] = "Nope".into();
+        assert_eq!(paths(parse(&v)), ["menu.font"]);
+        let mut v = full();
+        v["title"]["font"] = "Nope".into();
+        assert_eq!(paths(parse(&v)), ["title.font"]);
+    }
+
+    #[test]
+    fn text_size_limits() {
+        for (size, ok) in [(7, false), (8, true), (200, true), (201, false)] {
+            let mut v = full();
+            v["menu"]["size"] = size.into();
+            assert_eq!(parse(&v).is_ok(), ok, "menu.size {size}");
+            let mut v = full();
+            v["title"]["size"] = size.into();
+            assert_eq!(parse(&v).is_ok(), ok, "title.size {size}");
+        }
+    }
+
+    #[test]
+    fn too_many_fonts() {
+        let mut v = full();
+        let fonts: Vec<_> = (0..9)
+            .map(|i| serde_json::json!({ "file": format!("f{i}.ttf"), "family": if i == 0 { "Main".to_string() } else { format!("F{i}") } }))
+            .collect();
+        v["fonts"] = fonts.into();
+        assert_eq!(paths(parse(&v)), ["fonts"]);
+        v["fonts"].as_array_mut().unwrap().pop();
+        assert!(parse(&v).is_ok());
+    }
+
+    #[test]
+    fn bad_icon_class() {
+        let mut v = full();
+        v["icons"]["beos"] = "icons/b.png".into();
+        assert_eq!(paths(parse(&v)), ["icons.beos"]);
+    }
+
+    #[test]
+    fn bad_file_names() {
+        for bad in ["../x.png", "C:\\x.png", "\\\\server\\x", "/etc/x.png", "a/../x.png", ""] {
+            let mut v = full();
+            v["background"]["image"] = bad.into();
+            assert_eq!(paths(parse(&v)), ["background.image"], "{bad:?}");
+            let mut v = full();
+            v["icons"]["windows"] = bad.into();
+            assert_eq!(paths(parse(&v)), ["icons.windows"], "{bad:?}");
+            let mut v = full();
+            v["fonts"][0]["file"] = bad.into();
+            assert_eq!(paths(parse(&v)), ["fonts[0].file"], "{bad:?}");
+        }
+    }
+
+    /// Windows device names open the device instead of a file there, so a theme cannot use them.
+    #[test]
+    fn reserved_device_names_refused() {
+        for bad in ["CON", "con.png", "icons/NUL.png", "Aux.jpg", "prn", "COM1.png", "lpt9.ttf", "images\\com3", "CON .png", "nul.tar.gz", "COM0.png", "lpt0", "COM¹.png", "lpt³.txt", "Com².jpg"] {
+            let mut v = full();
+            v["icons"]["windows"] = bad.into();
+            assert_eq!(paths(parse(&v)), ["icons.windows"], "{bad:?}");
+            assert!(is_reserved_name(bad), "{bad:?}");
+        }
+        for fine in ["console.png", "com10.png", "icons/aux1.png", "nullable.png", "COM.png", "lpt.png", "connect/x.png", "COM⁴.png", "lpt¹¹.png"] {
+            let mut v = full();
+            v["icons"]["windows"] = fine.into();
+            assert!(parse(&v).is_ok(), "{fine:?}");
+            assert!(!is_reserved_name(fine), "{fine:?}");
+        }
+    }
+
+    /// Names UEFI or FAT cannot open: characters outside UCS-2 (UEFI paths are UCS-2), and the
+    /// characters FAT does not allow in a name.
+    #[test]
+    fn names_fat_cannot_hold_refused() {
+        for bad in ["\u{1F600}.png", "icons/a\u{10000}.png", "a<b.png", "a>b.png", "a\"b.png", "a|b.png", "a?.png", "*.png", "a\tb.png", "a\u{7f}.png", "x\u{1}.png"] {
+            let mut v = full();
+            v["icons"]["windows"] = bad.into();
+            assert_eq!(paths(parse(&v)), ["icons.windows"], "{bad:?}");
+            let mut v = full();
+            v["fonts"][0]["file"] = bad.into();
+            assert_eq!(paths(parse(&v)), ["fonts[0].file"], "{bad:?}");
+        }
+        for fine in ["caf\u{e9}.png", "\u{4e2d}\u{6587}.png", "a b+c,d;e=f[g]h.png", "icons\\x.png", "\u{fffd}a.png"] {
+            let mut v = full();
+            v["icons"]["windows"] = fine.into();
+            assert!(parse(&v).is_ok(), "{fine:?}");
+        }
+    }
+
+    #[test]
+    fn wrong_type_is_problem_not_panic() {
+        let mut v = full();
+        v["menu"]["size"] = "big".into();
+        assert_eq!(paths(parse(&v)), ["menu.size"]);
+        assert!(parse_theme("not json").is_err());
+        assert!(parse_theme("").is_err());
+        assert!(parse_theme("[]").is_err());
+    }
+
+    #[test]
+    fn non_finite_pct_is_a_problem() {
+        // 1e50 does not fit an f32, so it deserialises to infinity.
+        let mut v = full();
+        v["menu"]["rect"]["x"]["pct"] = serde_json::json!(1e50);
+        assert_eq!(paths(parse(&v)), ["menu.rect.x"]);
+        let mut v = full();
+        v["title"]["y"]["pct"] = serde_json::json!(-1e50);
+        assert_eq!(paths(parse(&v)), ["title.y"]);
+        // NaN cannot come from JSON but can from code.
+        let mut t = parse_theme(FULL).unwrap();
+        t.menu.rect.h.pct = f32::NAN;
+        let p = validate(&t);
+        assert_eq!(p.len(), 1);
+        assert_eq!(p[0].path, "menu.rect.h");
+    }
+
+    #[test]
+    fn version_must_be_1() {
+        let mut v = full();
+        v["version"] = 2.into();
+        assert_eq!(paths(parse(&v)), ["version"]);
+    }
+
+    #[test]
+    fn multiple_problems_reported_together() {
+        let mut v = full();
+        v["version"] = 2.into();
+        v["menu"]["font"] = "Nope".into();
+        assert_eq!(paths(parse(&v)), ["version", "menu.font"]);
+    }
+}

@@ -1,0 +1,20 @@
+[workspace]
+resolver = "2"
+members = ["nova-core", "nova-render", "nova-boot", "fake-os", "probe", "nova-render-cli"]
+# nova-boot, fake-os and probe only build for x86_64-unknown-uefi, so plain `cargo build`/`cargo test`
+# on the host covers the host crates only. nova-render-cli uses std and only builds on the host: build the
+# UEFI crates with `-p`.
+default-members = ["nova-core", "nova-render", "nova-render-cli"]
+
+# The UEFI target has no SSE, so every f32 operation is a software call: unoptimised, the renderer
+# takes seconds per frame and decoding the background many more. Dependencies and the shared
+# renderer are optimised in debug builds too; nova-boot itself stays unoptimised for debugging.
+# Optimising does not change any pixel (no fast-math; the golden tests check it).
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.dev.package.nova-render]
+opt-level = 3
+
+[profile.dev.package.nova-core]
+opt-level = 3
