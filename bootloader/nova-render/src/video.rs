@@ -13,7 +13,7 @@ use zune_core::colorspace::ColorSpace;
 use zune_core::options::DecoderOptions;
 
 pub const MAGIC: &[u8; 4] = b"NVID";
-pub const MAX_VIDEO_BYTES: usize = 48 * 1024 * 1024;
+pub const MAX_VIDEO_BYTES: usize = 256 * 1024 * 1024;
 pub const MAX_VIDEO_W: u32 = 1280;
 pub const MAX_VIDEO_H: u32 = 720;
 /// 30 seconds.

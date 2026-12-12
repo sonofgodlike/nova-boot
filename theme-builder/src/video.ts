@@ -6,7 +6,7 @@
 const MAX_SECONDS = 30;
 /** 60 frames a second at most. */
 const DELAY_MS = 17;
-const MAX_BYTES = 46 * 1024 * 1024;
+const MAX_BYTES = 240 * 1024 * 1024;
 /** Tried in turn until the video fits: the largest size, then the JPEG quality. */
 const STEPS = [
   { w: 960, h: 540, quality: 0.7 },

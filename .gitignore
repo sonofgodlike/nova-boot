@@ -35,3 +35,6 @@ theme-builder/node_modules/
 theme-builder/dist/
 theme-builder/src-tauri/target/
 theme-builder/src-tauri/gen/
+
+# The ready-to-copy USB stick folder
+usb/
