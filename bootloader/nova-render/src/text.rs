@@ -119,47 +119,86 @@ pub fn draw_text(c: &mut Canvas, assets: &Assets, family: &str, size: u16, text:
 /// `draw_text`). Still measures and returns the width when fully transparent.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_text_alpha(c: &mut Canvas, assets: &Assets, family: &str, size: u16, text: &str, x: i32, y: i32, color: Rgb, alpha: u8) -> i32 {
-    let Some(f) = face(assets, family, size) else { return 0 };
+    let Some(laid) = lay_out(assets, family, size, text) else { return 0 };
+    draw_laid(c, assets, &laid, x, y, color, alpha);
+    laid.width
+}
+
+/// One glyph of [`Laid`] text: its box relative to the text's top left.
+#[derive(Debug, Clone, Copy)]
+struct Stamp {
+    glyph: u16,
+    dx: i64,
+    dy: i64,
+    w: i64,
+    h: i64,
+    /// Drawn as an outline box: missing from the font, or larger than the limit.
+    boxed: bool,
+}
+
+/// Text laid out once (the font's float maths, done in software on UEFI) to be drawn any number
+/// of times, anywhere, with [`draw_laid`]: exactly as [`draw_text_alpha`] draws it.
+pub struct Laid {
+    family: String,
+    size: u16,
+    px: f32,
+    stamps: Vec<Stamp>,
+    /// What [`draw_text`] returns.
+    pub width: i32,
+}
+
+/// `text` laid out in `family` at `size`; `None` when the font is not loaded.
+pub fn lay_out(assets: &Assets, family: &str, size: u16, text: &str) -> Option<Laid> {
+    let f = face(assets, family, size)?;
     let (glyphs, width) = f.layout(text);
-    let baseline = y as i64 + f.ascent as i64;
     let limit = glyph_limit(size);
+    let stamps = glyphs
+        .iter()
+        .map(|g| {
+            let m = f.font.metrics_indexed(g.glyph, f.px);
+            let (w, h) = (m.width as i64, m.height as i64);
+            let oversized = w > limit || h > limit;
+            // An oversized glyph's box sits on the baseline at the pen position, clamped to the limit.
+            let (dx, dy, w, h) = if oversized {
+                let (w, h) = (w.min(limit), h.min(limit));
+                (g.x as i64, f.ascent as i64 - h, w, h)
+            } else {
+                (g.x as i64 + m.xmin as i64, f.ascent as i64 - m.ymin as i64 - h, w, h)
+            };
+            Stamp { glyph: g.glyph, dx, dy, w, h, boxed: g.missing || oversized }
+        })
+        .collect();
+    Some(Laid { family: family.into(), size, px: f.px, stamps, width })
+}
+
+/// Draws `laid` with its top left at `(x, y)`, every glyph pixel's coverage scaled by `alpha`.
+pub fn draw_laid(c: &mut Canvas, assets: &Assets, laid: &Laid, x: i32, y: i32, color: Rgb, alpha: u8) {
     if alpha == 0 {
-        return width;
+        return;
     }
     let fade = |a: u8| if alpha == 255 { a } else { ((a as u32 * alpha as u32 + 127) / 255) as u8 };
-    for g in glyphs {
-        let m = f.font.metrics_indexed(g.glyph, f.px);
-        let (w, h) = (m.width as i64, m.height as i64);
-        let oversized = w > limit || h > limit;
-        let origin = x as i64 + g.x as i64;
-        // An oversized glyph's box sits on the baseline at the pen position, clamped to the limit.
-        let (left, top, w, h) = if oversized {
-            let (w, h) = (w.min(limit), h.min(limit));
-            (origin, baseline - h, w, h)
-        } else {
-            (origin + m.xmin as i64, baseline - m.ymin as i64 - h, w, h)
-        };
+    for s in &laid.stamps {
+        let (left, top, w, h) = (x as i64 + s.dx, y as i64 + s.dy, s.w, s.h);
         if left + w <= 0 || top + h <= 0 || left >= c.width as i64 || top >= c.height as i64 {
             continue;
         }
-        if g.missing || oversized {
-            outline(c, left, top, w, h, (size as i64 / 16).max(1), color, alpha);
+        if s.boxed {
+            outline(c, left, top, w, h, (laid.size as i64 / 16).max(1), color, alpha);
             continue;
         }
         let raster = || {
             #[cfg(test)]
             GLYPHS_RASTERISED.with(|n| n.set(n.get() + 1));
-            let (m, coverage) = f.font.rasterize_indexed(g.glyph, f.px);
-            (m.width, coverage)
-        };
-        assets.with_glyph(family, size, g.glyph, raster, |width, coverage| {
-            for (i, &a) in coverage.iter().enumerate() {
-                let (gx, gy) = ((i % width) as i64, (i / width) as i64);
-                c.blend(to_i32(left + gx), to_i32(top + gy), color, fade(a));
+            match assets.font(&laid.family) {
+                Some(font) => {
+                    let (m, coverage) = font.rasterize_indexed(s.glyph, laid.px);
+                    (m.width, coverage)
+                }
+                None => (0, Vec::new()),
             }
-        });
+        };
+        assets.with_glyph(&laid.family, laid.size, s.glyph, raster, |width, coverage| c.blend_coverage(left, top, width, coverage, color, fade));
     }
-    width
 }
 
 fn to_i32(v: i64) -> i32 {

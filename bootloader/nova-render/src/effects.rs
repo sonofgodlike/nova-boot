@@ -260,6 +260,8 @@ fn matrix(out: &mut Canvas, t: u64, colours: &[Rgb], density: u32, seed: u32, as
         (size as i64 * 5 / 8, size as i64)
     };
     let (slots, rows) = ((w + cw - 1) / cw, (h + ch - 1) / ch); // signed: no div_ceil
+    // Each character laid out the first time it is drawn in this frame, not every time.
+    let mut laid: Vec<Option<text::Laid>> = (0..MATRIX_CHARS.len()).map(|_| None).collect();
     for col in 0..slots.min(u32::MAX as i64) as u32 {
         if hash(seed, col, 1) % 100 >= density {
             continue;
@@ -287,10 +289,16 @@ fn matrix(out: &mut Canvas, t: u64, colours: &[Rgb], density: u32, seed: u32, as
             // A quarter of the characters keep changing; the rest stay for the whole fall.
             let cell = hash(seed ^ cycle, col, row as u32);
             let tick = if cell.is_multiple_of(4) { (t / flicker_ms) as u32 } else { 0 };
-            let glyph = MATRIX_CHARS[hash(cell, tick, 8) as usize % MATRIX_CHARS.len()];
+            let which = hash(cell, tick, 8) as usize % MATRIX_CHARS.len();
             if has_font {
-                let mut buf = [0u8; 4];
-                text::draw_text(out, assets, font, size, (glyph as char).encode_utf8(&mut buf), x as i32, y as i32, c);
+                let slot = &mut laid[which];
+                if slot.is_none() {
+                    let mut buf = [0u8; 4];
+                    *slot = text::lay_out(assets, font, size, (MATRIX_CHARS[which] as char).encode_utf8(&mut buf));
+                }
+                if let Some(l) = slot {
+                    text::draw_laid(out, assets, l, x as i32, y as i32, c, 255);
+                }
             } else {
                 let (bw, bh) = (cw * 3 / 5, ch * 3 / 5);
                 out.fill_rect(PxRect { x: (x + (cw - bw) / 2) as i32, y: (y + (ch - bh) / 2) as i32, w: bw as i32, h: bh as i32 }, c, 100);

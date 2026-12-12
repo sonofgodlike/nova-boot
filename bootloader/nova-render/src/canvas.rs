@@ -277,6 +277,34 @@ impl Canvas {
         self.pixels[i] = blend_px(self.pixels[i], c, alpha);
     }
 
+    /// Blends `c` through a block of coverage values `width` wide (rows one after the other) with
+    /// its top left at `(left, top)`, each coverage first mapped by `alpha`: what [`blend`](Self::blend)
+    /// for every value gives, with the clipping worked out per row instead of per pixel.
+    pub(crate) fn blend_coverage(&mut self, left: i64, top: i64, width: usize, coverage: &[u8], c: Rgb, alpha: impl Fn(u8) -> u8) {
+        if width == 0 {
+            return;
+        }
+        let (x0, x1, y0, y1) = self.bounds();
+        for (gy, row) in coverage.chunks(width).enumerate() {
+            let y = top + gy as i64;
+            if y < y0 || y >= y1 {
+                continue;
+            }
+            let (gx0, gx1) = ((x0 - left).max(0), (x1 - left).min(row.len() as i64));
+            if gx0 >= gx1 {
+                continue;
+            }
+            let base = y as usize * self.width as usize + left.wrapping_add(gx0) as usize;
+            let out = &mut self.pixels[base..base + (gx1 - gx0) as usize];
+            for (p, &cov) in out.iter_mut().zip(&row[gx0 as usize..gx1 as usize]) {
+                let a = alpha(cov);
+                if a != 0 {
+                    *p = blend_px(*p, c, a);
+                }
+            }
+        }
+    }
+
     /// `r` clipped to the canvas and the clip rect as half-open ranges `(x0, x1, y0, y1)`, `None` when empty.
     pub(crate) fn clip(&self, r: PxRect) -> Option<(i32, i32, i32, i32)> {
         if r.w <= 0 || r.h <= 0 {

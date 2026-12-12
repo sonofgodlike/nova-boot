@@ -640,7 +640,7 @@ Invoke-Scenario "release_animated_golden" {
 Invoke-Scenario "grid_arrow_keys" {
     param($esp)
     Add-Theme $esp "basic"
-    Edit-Theme $esp { param($t) $t.menu.layout = "grid"; $t.menu.columns = 2 }
+    Edit-Theme $esp { param($t) $t.menu.layout = "grid"; $t.menu | Add-Member -NotePropertyName columns -NotePropertyValue 2 -Force }
     Add-FakeOs $esp "EFI\tools\fake.efi"
     Add-Config $esp "timeout = -1`r`n[entry]`r`ntitle = Fake tool`r`nkind = efi`r`npath = EFI/tools/fake.efi`r`n"
 } @{ TimeoutSec = 120; StopAfterSteps = $true; Steps = @(
