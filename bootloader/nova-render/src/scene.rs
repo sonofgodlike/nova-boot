@@ -1,11 +1,13 @@
 //! Draws a whole boot screen: background, menu, title, countdown and hint.
 
-use crate::anim::Pose;
-use crate::assets::{draw_image, scale_into, Assets};
-use crate::canvas::{Canvas, PxRect};
-use crate::layout::{menu_items, rect_px, resolve};
-use crate::text::{draw_text, fit_text, measure};
+use crate::anim::{alpha, lerp, Pose, ONE};
+use crate::assets::{draw_image_alpha, scale_into, Assets, Image};
+use crate::canvas::{opacity_to_alpha, Canvas, PxRect};
+use crate::layout::{place, rect_px, resolve};
+use crate::motion::{Animation, EntranceStyle, ExitStyle, HighlightStyle};
+use crate::text::{draw_text_alpha, fit_text, measure};
 use crate::theme::{Align, Box_, MenuLayout, Rgb, TextEl, Theme};
+use alloc::format;
 use alloc::string::{String, ToString};
 use serde::{Deserialize, Serialize};
 
@@ -69,7 +71,7 @@ impl Frame {
         let with_panel = theme.menu.panel.as_ref().map(|p| {
             let menu = rect_px(&theme.menu.rect, w, h);
             let mut c = background.clone();
-            draw_panel(&mut c, menu, p);
+            draw_panel(&mut c, menu, p, 255);
             (menu, p.clone(), c)
         });
         Frame { background, with_panel }
@@ -78,59 +80,194 @@ impl Frame {
     /// Draws the whole screen into `out`, which is resized to the frame's size.
     pub fn render(&self, theme: &Theme, assets: &Assets, view: &MenuView, out: &mut Canvas) {
         let (w, h) = (self.background.width, self.background.height);
+        let motion = Motion { anim: &theme.animation, pose: view.pose };
+        let bg = &theme.background;
+        let time = view.pose.map_or(0, |p| p.time_ms);
+        let clip = bg.image.as_deref().and_then(|name| assets.clip(name));
+        // A live background changes under the panel, and a fading panel differs from the baked
+        // one: then the panel is drawn every frame.
+        let still = clip.is_none() && bg.effect.is_none() && motion.chrome() == 255;
         let baked = self.with_panel.as_ref().filter(|(menu, panel, _)| {
-            theme.menu.panel.as_ref() == Some(panel) && rect_px(&theme.menu.rect, w, h) == *menu
+            still && theme.menu.panel.as_ref() == Some(panel) && rect_px(&theme.menu.rect, w, h) == *menu
         });
         out.width = w;
         out.height = h;
         out.pixels.clear();
         out.pixels.extend_from_slice(&baked.map_or(&self.background, |(_, _, c)| c).pixels);
         out.set_clip(None);
+        let all = rect(0, 0, w as i64, h as i64);
+        if let Some(clip) = clip {
+            crate::clip::draw_clip(out, clip, time, bg.fit, bg.color);
+            out.fill_rect(all, Rgb(0, 0, 0), bg.dim);
+        }
+        if let Some(effect) = &bg.effect {
+            crate::effects::draw_effect(out, effect, time, assets, &theme.menu.font);
+        }
+        out.set_clip(None);
 
-        draw_menu(out, theme, assets, view, baked.is_some());
+        let chosen = draw_menu(out, theme, assets, view, baked.is_some(), &motion);
+        let chrome = motion.chrome();
+        let with_time = |text: &str| match view.clock {
+            _ if !text.contains("{time}") => text.to_string(),
+            Some((hh, mm)) => text.replace("{time}", &format!("{hh:02}:{mm:02}")),
+            None => text.replace("{time}", ""),
+        };
         if let Some(el) = &theme.title {
-            draw_element(out, assets, el, &el.text);
+            draw_element(out, assets, el, &with_time(&el.text), chrome);
         }
         if let (Some(el), Some(secs)) = (&theme.countdown, view.countdown) {
-            draw_element(out, assets, el, &el.text.replace("%d", &secs.to_string()));
+            draw_element(out, assets, el, &with_time(&el.text.replace("%d", &secs.to_string())), chrome);
         }
         if let Some(el) = &theme.hint {
-            draw_element(out, assets, el, &el.text);
+            draw_element(out, assets, el, &with_time(&el.text), chrome);
         }
+
+        if let Some(p) = motion.exit() {
+            out.set_clip(None);
+            out.fill_rect_alpha(all, Rgb(0, 0, 0), alpha(p));
+            if let (ExitStyle::Zoom, Some((at, image)), true) = (theme.animation.exit.style, chosen, p > 0) {
+                // Grows to three times its size, fading out over the second half.
+                let grow = |v: i32| (v as i64 * (ONE as i64 + 2 * p.clamp(0, ONE) as i64) / ONE as i64) as i32;
+                let (zw, zh) = (grow(at.w), grow(at.h));
+                let z = rect(at.x as i64 - (zw - at.w) as i64 / 2, at.y as i64 - (zh - at.h) as i64 / 2, zw as i64, zh as i64);
+                draw_image_alpha(out, image, z, alpha(2 * (ONE - p)));
+            }
+        }
+    }
+}
+
+/// How far the animations have got in one frame. Without a pose everything is settled: as at the
+/// end of every animation.
+struct Motion<'a> {
+    anim: &'a Animation,
+    pose: Option<&'a Pose>,
+}
+
+impl Motion<'_> {
+    /// Entrance progress of visible slot `slot`.
+    fn entrance(&self, slot: usize) -> i32 {
+        self.pose.map_or(ONE, |p| p.entrance(self.anim, slot))
+    }
+
+    /// Opacity (0-255) of the panel, title, countdown and hint: they fade in with the first item.
+    fn chrome(&self) -> u8 {
+        alpha(self.entrance(0))
+    }
+
+    /// How far entrance progress `e` moves an item from its place.
+    fn offset(&self, e: i32) -> (i64, i64) {
+        let away = self.anim.entrance.distance as i64 * (ONE - e) as i64 / ONE as i64;
+        match self.anim.entrance.style {
+            EntranceStyle::Rise => (0, away),
+            EntranceStyle::Slide => (-away, 0),
+            EntranceStyle::None | EntranceStyle::Fade => (0, 0),
+        }
+    }
+
+    /// The previously selected item and the glide's progress, while the highlight glides.
+    fn glide(&self, selected: usize) -> Option<(usize, i32)> {
+        let p = self.pose?;
+        let g = p.glide(self.anim);
+        (p.from != selected && g != ONE).then_some((p.from, g))
+    }
+
+    /// Icon size in percent for item `i`: the selected one grows to `icon_scale`, the one
+    /// selected before shrinks back.
+    fn icon_scale(&self, i: usize, selected: usize) -> i32 {
+        let full = self.anim.selected.icon_scale as i32;
+        let p = self.pose.map_or(ONE, |p| p.select(self.anim));
+        match self.pose {
+            _ if i == selected => lerp(100, full, p),
+            Some(pose) if pose.from == i => lerp(full, 100, p),
+            _ => 100,
+        }
+    }
+
+    fn breathe(&self) -> i32 {
+        self.pose.map_or(ONE, |p| p.breathe(self.anim))
+    }
+
+    fn exit(&self) -> Option<i32> {
+        self.pose.and_then(|p| p.exit(self.anim))
+    }
+}
+
+/// `a` (0-255) faded by `f` (0-255).
+fn fade(a: u8, f: u8) -> u8 {
+    if f == 255 {
+        a
+    } else {
+        ((a as u32 * f as u32 + 127) / 255) as u8
+    }
+}
+
+fn shift(r: PxRect, (dx, dy): (i64, i64)) -> PxRect {
+    rect(r.x as i64 + dx, r.y as i64 + dy, r.w as i64, r.h as i64)
+}
+
+/// `a` to `b` at progress `p`.
+fn lerp_rect(a: PxRect, b: PxRect, p: i32) -> PxRect {
+    PxRect { x: lerp(a.x, b.x, p), y: lerp(a.y, b.y, p), w: lerp(a.w, b.w, p), h: lerp(a.h, b.h, p) }
+}
+
+/// The selection mark over item rect `r` in `style`, with `a` 0-255.
+fn draw_highlight(out: &mut Canvas, style: HighlightStyle, r: PxRect, hl: &Box_, a: u8) {
+    let edge = |x: i64, y: i64, w: i64, h: i64| rect(x, y, w.min(r.w as i64), h.min(r.h as i64));
+    match style {
+        HighlightStyle::Fill => out.fill_round_rect_alpha(r, hl.radius, hl.color, a),
+        HighlightStyle::Outline => out.stroke_round_rect(r, hl.radius, 2, hl.color, a),
+        HighlightStyle::Underline => {
+            let bar = edge(r.x as i64, r.y as i64 + r.h as i64 - 3.min(r.h as i64), r.w as i64, 3);
+            out.fill_round_rect_alpha(bar, hl.radius.min(1), hl.color, a)
+        }
+        HighlightStyle::Bar => out.fill_round_rect_alpha(edge(r.x as i64, r.y as i64, 4, r.h as i64), hl.radius.min(2), hl.color, a),
     }
 }
 
 /// The menu panel over the whole menu rect `menu`, clipped to it.
-fn draw_panel(out: &mut Canvas, menu: PxRect, p: &Box_) {
+fn draw_panel(out: &mut Canvas, menu: PxRect, p: &Box_, a: u8) {
     out.set_clip(Some(menu));
-    out.fill_round_rect(menu, p.radius, p.color, p.opacity);
+    out.fill_round_rect_alpha(menu, p.radius, p.color, fade(opacity_to_alpha(p.opacity), a));
     out.set_clip(None);
 }
 
 /// Panel (unless `panel_drawn`, as [`Frame::new`] drew it), highlight, icons and titles, all
-/// clipped to the menu rect.
-fn draw_menu(out: &mut Canvas, theme: &Theme, assets: &Assets, view: &MenuView, panel_drawn: bool) {
+/// clipped to the menu rect, as `motion` has them. Returns where the selected item's icon was
+/// drawn, for the zoom exit.
+fn draw_menu<'a>(out: &mut Canvas, theme: &Theme, assets: &'a Assets, view: &MenuView, panel_drawn: bool, motion: &Motion) -> Option<(PxRect, &'a Image)> {
     let m = &theme.menu;
     let menu = rect_px(&m.rect, out.width, out.height);
     if let Some(p) = m.panel.as_ref().filter(|_| !panel_drawn) {
-        draw_panel(out, menu, p);
+        draw_panel(out, menu, p, motion.chrome());
     }
-    out.set_clip(Some(menu));
     let area = inset(menu, m.panel.as_ref().map_or(0, |p| p.padding));
     let count = view.entries.len();
-    let (items, first) = menu_items(m, area, count, view.selected);
-    let selected = view.selected.min(count.saturating_sub(1));
-    let shown = || items.iter().enumerate().map(|(i, r)| (first + i, *r));
+    let placed = place(m, area, count, view.selected)?;
+    out.set_clip(Some(menu));
+    let first = placed.first;
+    let selected = view.selected.min(count - 1);
+    // Each shown item: its index, its rect as it stands (entrance offset applied), its opacity.
+    let shown = || {
+        (first..first + placed.visible).map(|i| {
+            let e = motion.entrance(i - first);
+            (i, shift(placed.rect(i), motion.offset(e)), alpha(e))
+        })
+    };
 
-    // menu_items scrolls so the selected item is always among the shown ones.
-    if let Some(r) = selected.checked_sub(first).and_then(|i| items.get(i)) {
-        out.fill_round_rect(*r, m.highlight.radius, m.highlight.color, m.highlight.opacity);
+    // place scrolls so the selected item is always among the shown ones.
+    let e = motion.entrance(selected - first);
+    let mut hl = placed.rect(selected);
+    if let Some((from, g)) = motion.glide(selected) {
+        hl = lerp_rect(placed.rect(from.min(count - 1)), hl, g);
     }
+    let a = fade(fade(opacity_to_alpha(m.highlight.opacity), alpha(e)), alpha(motion.breathe()));
+    draw_highlight(out, m.highlight_style, shift(hl, motion.offset(e)), &m.highlight, a);
 
     let icon_size = if m.show_icons { m.icon_size as i64 } else { 0 };
     let (_, text_h) = measure(assets, &m.font, m.size, "");
     let (text_h, gap) = (text_h as i64, m.size as i64 / 2);
-    for (i, r) in shown() {
+    let mut chosen = None;
+    for (i, r, a) in shown() {
         let image = view.entries[i]
             .icon
             .as_ref()
@@ -138,7 +275,7 @@ fn draw_menu(out: &mut Canvas, theme: &Theme, assets: &Assets, view: &MenuView, 
             .and_then(|file| assets.image(file));
         let Some(image) = image.filter(|_| icon_size > 0) else { continue };
         let c = inset(r, m.highlight.padding);
-        let at = match m.layout {
+        let mut at = match m.layout {
             // Left in the content box, centred vertically in the item.
             MenuLayout::List => rect(c.x as i64, r.y as i64 + (r.h as i64 - icon_size) / 2, icon_size, icon_size),
             // Centred in the content box above the title line.
@@ -149,10 +286,24 @@ fn draw_menu(out: &mut Canvas, theme: &Theme, assets: &Assets, view: &MenuView, 
                 icon_size,
             ),
         };
-        draw_image(out, image, at);
+        let scale = motion.icon_scale(i, selected);
+        if scale != 100 {
+            // Grown about its centre, and kept inside its item.
+            let s = icon_size * scale as i64 / 100;
+            at = rect(at.x as i64 - (s - icon_size) / 2, at.y as i64 - (s - icon_size) / 2, s, s);
+            out.set_clip(Some(r.intersect(menu)));
+        }
+        draw_image_alpha(out, image, at, a);
+        out.set_clip(Some(menu));
+        if i == selected {
+            chosen = Some((at, image));
+        }
     }
 
-    for (i, r) in shown() {
+    for (i, r, a) in shown() {
+        if a == 0 {
+            continue;
+        }
         let c = inset(r, m.highlight.padding);
         let colour = if i == selected { m.selected_color } else { m.color };
         let (x, max_w, y) = match m.layout {
@@ -172,14 +323,18 @@ fn draw_menu(out: &mut Canvas, theme: &Theme, assets: &Assets, view: &MenuView, 
             MenuLayout::List => x,
             MenuLayout::Row | MenuLayout::Grid => x + (max_w - measure(assets, &m.font, m.size, &title).0 as i64) / 2,
         };
-        draw_text(out, assets, &m.font, m.size, &title, to_i32(x), to_i32(y), colour);
+        draw_text_alpha(out, assets, &m.font, m.size, &title, to_i32(x), to_i32(y), colour, a);
     }
     out.set_clip(None);
+    chosen
 }
 
 /// Draws a title/countdown/hint text: its `y` is the top, its `x` the left edge, centre or right
 /// edge as `align` says.
-fn draw_element(out: &mut Canvas, assets: &Assets, el: &TextEl, text: &str) {
+fn draw_element(out: &mut Canvas, assets: &Assets, el: &TextEl, text: &str, a: u8) {
+    if a == 0 || text.is_empty() {
+        return;
+    }
     let (w, h) = (out.width, out.height);
     let x = resolve(&el.x, w) as i64;
     let y = resolve(&el.y, h);
@@ -189,7 +344,7 @@ fn draw_element(out: &mut Canvas, assets: &Assets, el: &TextEl, text: &str) {
         Align::Center => x - tw / 2,
         Align::Right => x - tw,
     };
-    draw_text(out, assets, &el.font, el.size, text, to_i32(left), y, el.color);
+    draw_text_alpha(out, assets, &el.font, el.size, text, to_i32(left), y, el.color, a);
 }
 
 #[cfg(test)]
@@ -279,6 +434,14 @@ mod tests {
         let p = t.menu.panel.as_ref().map_or(0, |p| p.padding as i32);
         let area = PxRect { x: m.x + p, y: m.y + p, w: m.w - 2 * p, h: m.h - 2 * p };
         menu_items(&t.menu, area, count, selected).0
+    }
+
+    /// The rect of the selected item, as the renderer places it.
+    fn selected_rect(t: &Theme, w: u32, h: u32, count: usize, selected: usize) -> PxRect {
+        let m = rect_px(&t.menu.rect, w, h);
+        let p = t.menu.panel.as_ref().map_or(0, |p| p.padding as i32);
+        let area = PxRect { x: m.x + p, y: m.y + p, w: m.w - 2 * p, h: m.h - 2 * p };
+        crate::layout::place(&t.menu, area, count, selected).unwrap().rect(selected)
     }
 
     #[test]
@@ -409,7 +572,7 @@ mod tests {
             }
         }
         // A menu smaller than one item: the item is clipped to the menu rect.
-        for layout in ["list", "row"] {
+        for layout in ["list", "row", "grid"] {
             let tiny = theme_with(|v| {
                 v["menu"]["rect"]["h"] = serde_json::json!({ "pct": 0.0, "px": 9 });
                 v["menu"]["rect"]["w"] = serde_json::json!({ "pct": 0.0, "px": 30 });
@@ -520,7 +683,7 @@ mod tests {
     fn selected_past_the_end_is_clamped() {
         let (_, a) = basic();
         let many: Vec<ViewEntry> = (0..14).map(|i| ViewEntry { title: alloc::format!("Entry {i}"), icon: Some("reboot".into()) }).collect();
-        for layout in ["list", "row"] {
+        for layout in ["list", "row", "grid"] {
             let t = theme_with(|v| v["menu"]["layout"] = layout.into());
             let m = rect_px(&t.menu.rect, 320, 180);
             let empty = draw(&t, &a, 320, 180, &[], 0, None);
@@ -543,7 +706,7 @@ mod tests {
         for (w, h) in [(0, 0), (0, 50), (50, 0), (1, 1)] {
             draw(&t, &a, w, h, &e, 2, Some(1));
         }
-        for layout in ["list", "row"] {
+        for layout in ["list", "row", "grid"] {
             let odd = theme_with(|v| {
                 v["menu"]["layout"] = layout.into();
                 v["menu"]["icon_size"] = 0.into();
@@ -574,5 +737,313 @@ mod tests {
             });
             draw(&huge, &a, 320, 180, &e, 3, Some(u32::MAX));
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_at(t: &Theme, a: &Assets, w: u32, h: u32, e: &[ViewEntry], selected: usize, pose: Option<Pose>, clock: Option<(u8, u8)>) -> Canvas {
+        let frame = Frame::new(t, a, w, h);
+        let mut out = Canvas::new(1, 1, Rgb(0, 0, 0));
+        frame.render(t, a, &MenuView { entries: e, selected, countdown: Some(5), pose: pose.as_ref(), clock }, &mut out);
+        out
+    }
+
+    fn pose(time_ms: u32, from: usize, since_select_ms: u32, exit_ms: Option<u32>) -> Option<Pose> {
+        Some(Pose { time_ms, from, since_select_ms, exit_ms })
+    }
+
+    /// The basic theme on a plain background with `animation` and `edit` applied.
+    fn animated(animation: serde_json::Value, edit: impl FnOnce(&mut serde_json::Value)) -> Theme {
+        theme_with(|v| {
+            v["background"]["image"] = serde_json::Value::Null;
+            v["animation"] = animation;
+            edit(v);
+        })
+    }
+
+    #[test]
+    fn pose_without_animations_is_the_still_screen() {
+        let (_, a) = basic();
+        let e = app_entries();
+        let many: Vec<ViewEntry> = (0..14).map(|i| ViewEntry { title: alloc::format!("Entry {i}"), icon: Some("reboot".into()) }).collect();
+        for layout in ["list", "row", "grid"] {
+            let t = theme_with(|v| v["menu"]["layout"] = layout.into());
+            for list in [&e[..], &many[..]] {
+                let still = draw_at(&t, &a, 320, 180, list, 1, None, None);
+                for p in [pose(0, 0, 0, None), pose(5, 3, 1, None), pose(99_999, 9, 50, Some(0)), pose(1, 1, 0, Some(99_999))] {
+                    assert!(draw_at(&t, &a, 320, 180, list, 1, p, None).pixels == still.pixels, "{layout} {p:?}");
+                }
+            }
+        }
+        // The golden screen too.
+        let (t, _) = basic();
+        assert_eq!(checksum(&draw_at(&t, &a, 320, 180, &e, 1, pose(7, 2, 3, None), None)), BASIC_320X180_CHECKSUM);
+    }
+
+    #[test]
+    fn entrance_fades_everything_in() {
+        let (_, a) = basic();
+        let e = app_entries();
+        let t = animated(serde_json::json!({ "entrance": { "style": "fade", "duration_ms": 100, "stagger_ms": 100, "easing": "linear" } }), |_| {});
+        let bare = theme_with(|v| {
+            v["background"]["image"] = serde_json::Value::Null;
+            v["menu"]["panel"] = serde_json::Value::Null;
+            v["title"] = serde_json::Value::Null;
+            v["countdown"] = serde_json::Value::Null;
+            v["hint"] = serde_json::Value::Null;
+        });
+        let nothing = draw_at(&bare, &a, 320, 180, &[], 0, None, None);
+        assert!(draw_at(&t, &a, 320, 180, &e, 1, pose(0, 1, 0, None), None).pixels == nothing.pixels, "nothing shows at first");
+        let still = draw_at(&t, &a, 320, 180, &e, 1, None, None);
+        // 3 items fit: the last one starts at 200 and is done at 300.
+        let r = items(&t, 320, 180, 4, 1);
+        assert_eq!(r.len(), 3);
+        assert!(draw_at(&t, &a, 320, 180, &e, 1, pose(300, 1, 300, None), None).pixels == still.pixels);
+        assert!(draw_at(&t, &a, 320, 180, &e, 1, pose(299, 1, 299, None), None).pixels != still.pixels);
+        // At 100 the first item is in, the second starting, the third not yet.
+        let mid = draw_at(&t, &a, 320, 180, &e, 1, pose(100, 1, 100, None), None);
+        let region = |c: &Canvas, r: PxRect| (r.y..r.y + r.h).flat_map(|y| (r.x..r.x + r.w).map(move |x| (x, y))).map(|(x, y)| c.get(x as u32, y as u32)).collect::<Vec<_>>();
+        assert_eq!(region(&mid, r[0]), region(&still, r[0]));
+        assert_ne!(region(&mid, r[1]), region(&still, r[1]));
+        let panel_only = theme_with(|v| {
+            v["background"]["image"] = serde_json::Value::Null;
+            v["title"] = serde_json::Value::Null;
+            v["countdown"] = serde_json::Value::Null;
+            v["hint"] = serde_json::Value::Null;
+        });
+        assert_eq!(region(&mid, r[2]), region(&draw_at(&panel_only, &a, 320, 180, &[], 0, None, None), r[2]));
+    }
+
+    /// The right and top edges of everything drawn over `base`.
+    fn top_right(c: &Canvas, base: &Canvas) -> (u32, u32) {
+        let d = diff(c, base);
+        (d.iter().map(|p| p.0).max().unwrap(), d.iter().map(|p| p.1).min().unwrap())
+    }
+
+    #[test]
+    fn rise_and_slide_move_items() {
+        let (_, a) = basic();
+        let one = entries(&[("Only", Some("reboot"))]);
+        for (style, dx, dy) in [("rise", 0, 5), ("slide", -5, 0)] {
+            let t = animated(serde_json::json!({ "entrance": { "style": style, "duration_ms": 1000, "distance": 10, "easing": "linear" } }), |v| {
+                v["menu"]["panel"] = serde_json::Value::Null;
+                v["title"] = serde_json::Value::Null;
+                v["countdown"] = serde_json::Value::Null;
+                v["hint"] = serde_json::Value::Null;
+            });
+            let base = draw_at(&t, &a, 320, 180, &[], 0, None, None);
+            let (x0, y0) = top_right(&draw_at(&t, &a, 320, 180, &one, 0, None, None), &base);
+            let (x1, y1) = top_right(&draw_at(&t, &a, 320, 180, &one, 0, pose(500, 0, 500, None), None), &base);
+            assert_eq!((x1 as i32 - x0 as i32, y1 as i32 - y0 as i32), (dx, dy), "{style}");
+        }
+    }
+
+    #[test]
+    fn highlight_glides() {
+        let (_, a) = basic();
+        let e = app_entries();
+        let t = animated(serde_json::json!({ "highlight": { "duration_ms": 100, "easing": "linear" } }), |_| {});
+        let r = items(&t, 320, 180, 4, 1);
+        let x = (r[0].x + r[0].w - 8) as u32;
+        let lit = |c: &Canvas, y: i32| c.get(x, y as u32).0 > 0xc0;
+        // At the start the highlight is still on item 0, half way it is between, at the end on 1.
+        let start = draw_at(&t, &a, 320, 180, &e, 1, pose(1000, 0, 0, None), None);
+        assert!(lit(&start, r[0].y + 2) && !lit(&start, r[1].y + r[1].h - 2));
+        let half = draw_at(&t, &a, 320, 180, &e, 1, pose(1000, 0, 50, None), None);
+        let step = r[1].y - r[0].y;
+        assert!(!lit(&half, r[0].y + 2) && lit(&half, r[0].y + step / 2 + 2) && lit(&half, r[1].y + 4) && !lit(&half, r[1].y + r[1].h - 2));
+        let end = draw_at(&t, &a, 320, 180, &e, 1, pose(1000, 0, 100, None), None);
+        assert!(end.pixels == draw_at(&t, &a, 320, 180, &e, 1, None, None).pixels);
+    }
+
+    #[test]
+    fn glide_follows_scrolling_and_grid() {
+        let (_, a) = basic();
+        let many: Vec<ViewEntry> = (0..14).map(|i| ViewEntry { title: alloc::format!("E{i}"), icon: None }).collect();
+        for layout in ["list", "grid"] {
+            let t = animated(serde_json::json!({ "highlight": { "duration_ms": 100 } }), |v| {
+                v["menu"]["layout"] = layout.into();
+                v["menu"]["columns"] = 3.into();
+                v["menu"]["item_height"] = 30.into();
+            });
+            // Select the last entry, scrolled to; the glide starts on the previous entry where it
+            // now is (in the grid: one column to the left in the same row).
+            let sel = 13;
+            let (rects, first) = {
+                let m = rect_px(&t.menu.rect, 320, 180);
+                let p = t.menu.panel.as_ref().map_or(0, |p| p.padding as i32);
+                menu_items(&t.menu, PxRect { x: m.x + p, y: m.y + p, w: m.w - 2 * p, h: m.h - 2 * p }, 14, sel)
+            };
+            assert!(first > 0, "{layout} scrolls");
+            let start = draw_at(&t, &a, 320, 180, &many, sel, pose(1000, 12, 0, None), None);
+            let end = draw_at(&t, &a, 320, 180, &many, sel, pose(1000, 12, 100, None), None);
+            // Pixels near the right edge of an item, where no text is: lit by the highlight or not.
+            let lit = |c: &Canvas, r: PxRect| c.get((r.x + r.w - 5) as u32, (r.y + r.h / 2) as u32).0 > 0xc0;
+            let (prev, now) = (rects[12 - first], rects[sel - first]);
+            assert!(lit(&start, prev) && !lit(&start, now), "{layout}");
+            assert!(!lit(&end, prev) && lit(&end, now), "{layout}");
+        }
+    }
+
+    #[test]
+    fn selected_icon_grows_inside_its_item() {
+        let (_, a) = basic();
+        let e = app_entries();
+        for layout in ["list", "row", "grid"] {
+            let small = animated(serde_json::json!({}), |v| v["menu"]["layout"] = layout.into());
+            let big = animated(serde_json::json!({ "selected": { "icon_scale": 200, "duration_ms": 100, "easing": "linear" } }), |v| {
+                v["menu"]["layout"] = layout.into();
+                v["menu"]["item_height"] = 40.into();
+                v["menu"]["rect"]["h"] = serde_json::json!({ "pct": 80.0, "px": 0 });
+            });
+            let small = theme_with(|v| {
+                *v = serde_json::to_value(&small).unwrap();
+                v["menu"]["item_height"] = 40.into();
+                v["menu"]["rect"]["h"] = serde_json::json!({ "pct": 80.0, "px": 0 });
+            });
+            let r = selected_rect(&big, 320, 180, 4, 3);
+            let before = draw_at(&small, &a, 320, 180, &e, 3, None, None);
+            let after = draw_at(&big, &a, 320, 180, &e, 3, None, None);
+            let d = diff(&before, &after);
+            assert!(!d.is_empty(), "{layout}");
+            assert!(d.iter().all(|&(x, y)| inside(r, x, y)), "{layout}: {:?}", d.iter().find(|&&(x, y)| !inside(r, x, y)));
+            // Half way the icon is between, and the item selected before shrinks back.
+            let half = draw_at(&big, &a, 320, 180, &e, 3, pose(500, 2, 50, None), None);
+            assert!(half.pixels != after.pixels && half.pixels != before.pixels);
+            assert!(draw_at(&big, &a, 320, 180, &e, 3, pose(500, 2, 0, None), None).pixels != before.pixels, "item 2 starts big");
+        }
+    }
+
+    #[test]
+    fn idle_breathes_the_highlight() {
+        let (_, a) = basic();
+        let e = app_entries();
+        let t = animated(serde_json::json!({ "idle": { "style": "breathe", "period_ms": 1000, "amount": 50 } }), |v| v["background"]["dim"] = 0.into());
+        let r = items(&t, 320, 180, 4, 0)[0];
+        let (x, y) = ((r.x + r.w - 8) as u32, (r.y + r.h / 2) as u32);
+        let full = draw_at(&t, &a, 320, 180, &e, 0, pose(0, 0, 0, None), None);
+        assert!(full.pixels == draw_at(&t, &a, 320, 180, &e, 0, None, None).pixels);
+        let low = draw_at(&t, &a, 320, 180, &e, 0, pose(500, 0, 500, None), None);
+        assert!(low.get(x, y).0 + 40 < full.get(x, y).0, "{:?} vs {:?}", low.get(x, y), full.get(x, y));
+        assert!(draw_at(&t, &a, 320, 180, &e, 0, pose(1000, 0, 1000, None), None).pixels == full.pixels);
+    }
+
+    #[test]
+    fn exit_ends_black() {
+        let (t0, a) = basic();
+        let e = app_entries();
+        for style in ["fade", "zoom"] {
+            let t = theme_with(|v| v["animation"] = serde_json::json!({ "exit": { "style": style, "duration_ms": 100, "easing": "linear" } }));
+            let still = draw_at(&t0, &a, 320, 180, &e, 3, None, None);
+            assert!(draw_at(&t, &a, 320, 180, &e, 3, pose(9000, 3, 9000, Some(0)), None).pixels == still.pixels, "{style}");
+            let end = draw_at(&t, &a, 320, 180, &e, 3, pose(9000, 3, 9000, Some(100)), None);
+            assert!(end.pixels.iter().all(|&p| p == 0), "{style}");
+            let mid = draw_at(&t, &a, 320, 180, &e, 3, pose(9000, 3, 9000, Some(50)), None);
+            let lum = |c: &Canvas| c.pixels.iter().map(|&p| (p & 0xff) as u64).sum::<u64>();
+            assert!(lum(&mid) < lum(&still) && lum(&mid) > 0, "{style}");
+        }
+        // Zoom: the chosen icon is drawn grown over the darkened screen, beyond its item.
+        let fade = theme_with(|v| v["animation"] = serde_json::json!({ "exit": { "style": "fade", "duration_ms": 100, "easing": "linear" } }));
+        let zoom = theme_with(|v| v["animation"] = serde_json::json!({ "exit": { "style": "zoom", "duration_ms": 100, "easing": "linear" } }));
+        let p = pose(9000, 3, 9000, Some(40));
+        let d = diff(&draw_at(&fade, &a, 320, 180, &e, 3, p, None), &draw_at(&zoom, &a, 320, 180, &e, 3, p, None));
+        let r = selected_rect(&zoom, 320, 180, 4, 3);
+        assert!(d.iter().any(|&(x, y)| !inside(r, x, y)), "grown past the item");
+    }
+
+    #[test]
+    fn highlight_styles() {
+        let (_, a) = basic();
+        let e = entries(&[("A", None), ("B", None)]);
+        let lit = Rgb(0xff, 0, 0);
+        let styled = |style: &str| {
+            let t = animated(serde_json::json!({}), |v| {
+                v["menu"]["highlight_style"] = style.into();
+                v["menu"]["highlight"] = serde_json::json!({ "color": "#ff0000", "opacity": 100, "radius": 0, "padding": 4 });
+                v["menu"]["panel"] = serde_json::Value::Null;
+            });
+            (draw_at(&t, &a, 320, 180, &e, 0, None, None), items(&t, 320, 180, 2, 0)[0])
+        };
+        let (c, r) = styled("fill");
+        let (right, bottom, mid_y) = ((r.x + r.w - 1) as u32, (r.y + r.h - 1) as u32, (r.y + r.h / 2) as u32);
+        let (x, y) = (r.x as u32, r.y as u32);
+        assert!([(x, y), (right, bottom), (right - 8, mid_y)].iter().all(|&(px, py)| c.get(px, py) == lit));
+        let (c, _) = styled("outline");
+        assert!([(x, y), (x + 1, y + 1), (right, bottom), (right - 1, mid_y), (right - 8, y + 1)].iter().all(|&(px, py)| c.get(px, py) == lit));
+        assert!([(x + 2, mid_y), (right - 8, mid_y), (right - 2, mid_y)].iter().all(|&(px, py)| c.get(px, py) != lit));
+        let (c, _) = styled("underline");
+        assert!((0..3).all(|d| c.get(right - 8, bottom - d) == lit) && c.get(right - 8, bottom - 3) != lit && c.get(x, y) != lit);
+        let (c, _) = styled("bar");
+        assert!((0..4).all(|d| c.get(x + d, mid_y) == lit) && c.get(x + 4, mid_y) != lit && c.get(right, mid_y) != lit);
+    }
+
+    #[test]
+    fn grid_stays_in_menu() {
+        let (_, a) = basic();
+        let many: Vec<ViewEntry> = (0..40).map(|i| ViewEntry { title: alloc::format!("{i}"), icon: Some("reboot".into()) }).collect();
+        for columns in [1, 3, 16] {
+            let t = theme_with(|v| {
+                v["menu"]["layout"] = "grid".into();
+                v["menu"]["columns"] = columns.into();
+                v["menu"]["item_height"] = 40.into();
+            });
+            let m = rect_px(&t.menu.rect, 320, 180);
+            let empty = draw(&t, &a, 320, 180, &[], 0, None);
+            let mut seen = Vec::new();
+            for selected in [0, 5, 17, 39, 99] {
+                let c = draw(&t, &a, 320, 180, &many, selected, None);
+                let d = diff(&empty, &c);
+                assert!(!d.is_empty() && d.iter().all(|&(x, y)| inside(m, x, y)), "columns {columns} selected {selected}");
+                seen.push(c.pixels);
+            }
+            assert!(seen[0] != seen[3], "columns {columns}: scrolled");
+        }
+    }
+
+    #[test]
+    fn time_in_texts() {
+        let (_, a) = basic();
+        let e = app_entries();
+        let with = |title: &str, hint: &str| {
+            theme_with(|v| {
+                v["title"]["text"] = title.into();
+                v["hint"]["text"] = hint.into();
+                v["countdown"]["text"] = alloc::format!("{hint} %d").into();
+            })
+        };
+        let clocked = with("It is {time}", "{time}{time}");
+        let plain = with("It is 09:05", "09:0509:05");
+        assert!(draw_at(&clocked, &a, 320, 180, &e, 0, None, Some((9, 5))).pixels == draw_at(&plain, &a, 320, 180, &e, 0, None, None).pixels);
+        let empty = with("It is ", "");
+        assert!(draw_at(&clocked, &a, 320, 180, &e, 0, None, None).pixels == draw_at(&empty, &a, 320, 180, &e, 0, None, None).pixels);
+    }
+
+    #[test]
+    fn effect_background_draws_the_panel_each_frame() {
+        let (t, a) = basic();
+        let e = app_entries();
+        // The effect stubs draw nothing yet, so the screen equals the still one: the panel drawn
+        // per frame over the live background matches the baked one.
+        let fx = theme_with(|v| v["background"]["effect"] = serde_json::json!({ "kind": "starfield" }));
+        let still = draw_at(&t, &a, 320, 180, &e, 1, None, None);
+        assert!(draw_at(&fx, &a, 320, 180, &e, 1, pose(1234, 1, 0, None), None).pixels == still.pixels);
+    }
+
+    #[test]
+    fn faded_image() {
+        let (_, a) = basic();
+        let img = a.image("reboot.png").unwrap();
+        let at = PxRect { x: 3, y: 4, w: 30, h: 20 };
+        let mut one = Canvas::new(40, 30, Rgb(9, 9, 9));
+        let mut two = one.clone();
+        let blank = one.clone();
+        crate::assets::draw_image(&mut one, img, at);
+        draw_image_alpha(&mut two, img, at, 255);
+        assert!(one.pixels == two.pixels);
+        let mut none = blank.clone();
+        draw_image_alpha(&mut none, img, at, 0);
+        assert!(none.pixels == blank.pixels);
+        let mut half = blank.clone();
+        draw_image_alpha(&mut half, img, at, 128);
+        assert!(half.pixels != blank.pixels && half.pixels != one.pixels);
     }
 }

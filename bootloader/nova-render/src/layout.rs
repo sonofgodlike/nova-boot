@@ -21,47 +21,96 @@ pub fn rect_px(r: &Rect, w: u32, h: u32) -> PxRect {
     PxRect { x: resolve(&r.x, w), y: resolve(&r.y, h), w: resolve(&r.w, w), h: resolve(&r.h, h) }
 }
 
-/// Places the menu items inside `area` and returns their rectangles (visible ones only) plus the
-/// index of the first visible item. The window scrolls so `selected` is always visible.
-///
-/// `List` stacks items of `item_height` with `spacing` from the top of `area`. `Row` places items
-/// `item_height` wide and high from left to right, centred horizontally in `area`. An
-/// `item_height` of 0 counts as 1. Empty or negative areas give no rectangles.
-pub fn menu_items(menu: &Menu, area: PxRect, count: usize, selected: usize) -> (Vec<PxRect>, usize) {
+/// Where the menu items go for one selection: the scroll position and the geometry, so the
+/// rectangle of any item (also one scrolled out of view) can be computed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Placement {
+    layout: MenuLayout,
+    area: PxRect,
+    /// Item side (List: height) and the distance from one item to the next.
+    size: i64,
+    step: i64,
+    /// Left edge of the first column (Row, Grid).
+    x0: i64,
+    /// Items per row (Grid; 1 otherwise).
+    cols: usize,
+    /// The first visible item and how many are visible.
+    pub first: usize,
+    pub visible: usize,
+}
+
+impl Placement {
+    /// The rectangle of item `index`, wherever it is (outside `area` when scrolled away).
+    pub fn rect(&self, index: usize) -> PxRect {
+        let (a, ih) = (self.area, to_i32(self.size));
+        match self.layout {
+            MenuLayout::List => {
+                let rel = index as i64 - self.first as i64;
+                PxRect { x: a.x, y: to_i32(a.y as i64 + rel * self.step), w: a.w, h: ih }
+            }
+            MenuLayout::Row => {
+                let rel = index as i64 - self.first as i64;
+                PxRect { x: to_i32(self.x0 + rel * self.step), y: a.y, w: ih, h: ih }
+            }
+            MenuLayout::Grid => {
+                let row = (index / self.cols) as i64 - (self.first / self.cols) as i64;
+                let col = (index % self.cols) as i64;
+                PxRect { x: to_i32(self.x0 + col * self.step), y: to_i32(a.y as i64 + row * self.step), w: ih, h: ih }
+            }
+        }
+    }
+}
+
+/// How the items of `menu` sit in `area` with `selected` scrolled into view; `None` when nothing
+/// is shown (no items, or an empty area). See [`menu_items`].
+pub fn place(menu: &Menu, area: PxRect, count: usize, selected: usize) -> Option<Placement> {
     if count == 0 || area.w <= 0 || area.h <= 0 {
-        return (Vec::new(), 0);
+        return None;
     }
     let ih = (menu.item_height as i64).max(1);
     let sp = menu.spacing as i64;
     let step = ih + sp;
-    let along = if menu.layout == MenuLayout::List { area.h } else { area.w } as i64;
-    // How many items fit; always at least one so the selection can be shown.
-    let fit = ((along + sp) / step).max(1);
-    let visible = (count as i64).min(fit) as usize;
+    // How many items (or rows, or columns) fit along an axis; always at least one so the
+    // selection can be shown.
+    let fit = |along: i32| ((along as i64 + sp) / step).max(1);
     let selected = selected.min(count - 1);
-    let first = if selected < visible { 0 } else { selected + 1 - visible };
+    let (cols, first, visible) = match menu.layout {
+        MenuLayout::List | MenuLayout::Row => {
+            let along = if menu.layout == MenuLayout::List { area.h } else { area.w };
+            let visible = (count as i64).min(fit(along)) as usize;
+            let first = if selected < visible { 0 } else { selected + 1 - visible };
+            (1, first, visible)
+        }
+        MenuLayout::Grid => {
+            // Never more columns than fit, so the selected one is never cut off at the side.
+            let cols = (menu.columns.max(1) as i64).min(fit(area.w)).min(count as i64) as usize;
+            let rows = count.div_ceil(cols);
+            let shown_rows = (rows as i64).min(fit(area.h)) as usize;
+            let row = selected / cols;
+            let first_row = if row < shown_rows { 0 } else { row + 1 - shown_rows };
+            let first = first_row * cols;
+            (cols, first, (shown_rows * cols).min(count - first))
+        }
+    };
+    let across = if menu.layout == MenuLayout::Grid { cols } else { visible };
+    let used = across as i64 * step - sp;
+    let x0 = area.x as i64 + (area.w as i64 - used) / 2;
+    Some(Placement { layout: menu.layout, area, size: ih, step, x0, cols, first, visible })
+}
 
-    let used = visible as i64 * step - sp;
-    let mut rects = Vec::with_capacity(visible);
-    for i in 0..visible as i64 {
-        let off = i * step;
-        rects.push(match menu.layout {
-            MenuLayout::List => PxRect {
-                x: area.x,
-                y: to_i32(area.y as i64 + off),
-                w: area.w,
-                h: to_i32(ih),
-            },
-            // Grid positions are built by the renderer task.
-            MenuLayout::Row | MenuLayout::Grid => PxRect {
-                x: to_i32(area.x as i64 + (area.w as i64 - used) / 2 + off),
-                y: area.y,
-                w: to_i32(ih),
-                h: to_i32(ih),
-            },
-        });
+/// Places the menu items inside `area` and returns their rectangles (visible ones only) plus the
+/// index of the first visible item. The window scrolls so `selected` is always visible.
+///
+/// `List` stacks items of `item_height` with `spacing` from the top of `area`. `Row` places items
+/// `item_height` wide and high from left to right, centred horizontally in `area`. `Grid` places
+/// them like `Row` in rows of `columns` (fewer when the area is too narrow) from the top, and
+/// scrolls by whole rows. An `item_height` of 0 counts as 1. Empty or negative areas give no
+/// rectangles.
+pub fn menu_items(menu: &Menu, area: PxRect, count: usize, selected: usize) -> (Vec<PxRect>, usize) {
+    match place(menu, area, count, selected) {
+        Some(p) => ((p.first..p.first + p.visible).map(|i| p.rect(i)).collect(), p.first),
+        None => (Vec::new(), 0),
     }
-    (rects, first)
 }
 
 #[cfg(test)]
@@ -159,8 +208,53 @@ mod tests {
     }
 
     #[test]
+    fn grid_rows_and_scroll() {
+        let mut m = menu(MenuLayout::Grid, 100, 20);
+        m.columns = 3;
+        // Three columns of 100 + 20: 340 wide, centred in 500 (x 80); two rows fit in 220.
+        let (rects, first) = menu_items(&m, area(0, 10, 500, 230), 7, 0);
+        assert_eq!((rects.len(), first), (6, 0));
+        assert_eq!(rects[0], area(80, 10, 100, 100));
+        assert_eq!(rects[2], area(320, 10, 100, 100));
+        assert_eq!(rects[3], area(80, 130, 100, 100));
+        // Selecting in the third row scrolls one row down.
+        let (rects, first) = menu_items(&m, area(0, 10, 500, 230), 7, 6);
+        assert_eq!((rects.len(), first), (4, 3));
+        assert_eq!(rects[0], area(80, 10, 100, 100));
+        assert_eq!(rects[3], area(80, 130, 100, 100));
+        // An item scrolled away lies outside the area.
+        let p = place(&m, area(0, 10, 500, 230), 7, 6).unwrap();
+        assert_eq!(p.rect(0), area(80, -110, 100, 100));
+        // Fewer items than columns are centred; too narrow an area uses fewer columns.
+        let (rects, _) = menu_items(&m, area(0, 0, 500, 100), 2, 0);
+        assert_eq!(rects, [area(140, 0, 100, 100), area(260, 0, 100, 100)]);
+        let (rects, first) = menu_items(&m, area(0, 0, 230, 100), 7, 5);
+        assert_eq!((rects.len(), first), (2, 4), "two columns, one row");
+        assert!(rects.iter().all(|r| r.x >= 0 && r.x + r.w <= 230));
+    }
+
+    #[test]
+    fn grid_extremes_no_panic() {
+        for columns in [0, 1, 16, 255] {
+            let mut m = menu(MenuLayout::Grid, 48, 8);
+            m.columns = columns;
+            for a in [area(0, 0, 10, 10), area(0, 0, 1000, 1000), area(i32::MIN, i32::MAX, i32::MAX, i32::MAX)] {
+                for (count, sel) in [(1, 0), (5, 4), (100, 99), (100, usize::MAX)] {
+                    let (rects, first) = menu_items(&m, a, count, sel);
+                    assert!(!rects.is_empty() && first < count);
+                    assert!(first <= sel.min(count - 1) && sel.min(count - 1) < first + rects.len());
+                }
+            }
+            m.item_height = u16::MAX;
+            m.spacing = u16::MAX;
+            assert_eq!(menu_items(&m, area(0, 0, 100, 100), 50, 49).0.len(), 1);
+            assert_eq!(menu_items(&m, area(0, 0, 0, 100), 50, 49), (Vec::new(), 0));
+        }
+    }
+
+    #[test]
     fn zero_area_no_panic() {
-        for layout in [MenuLayout::List, MenuLayout::Row] {
+        for layout in [MenuLayout::List, MenuLayout::Row, MenuLayout::Grid] {
             let m = menu(layout, 48, 8);
             for a in [area(0, 0, 0, 0), area(0, 0, -5, 100), area(0, 0, 100, -5), area(0, 0, 0, 100)] {
                 assert_eq!(menu_items(&m, a, 5, 2), (Vec::new(), 0));

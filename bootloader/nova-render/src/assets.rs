@@ -326,6 +326,49 @@ impl Sample {
     }
 }
 
+/// [`draw_image`] faded: `alpha` 0-255 scales the image's own alpha (255 draws exactly as
+/// `draw_image`, 0 draws nothing).
+pub fn draw_image_alpha(c: &mut Canvas, img: &Image, at: PxRect, alpha: u8) {
+    match alpha {
+        0 => {}
+        255 => draw_image(c, img, at),
+        _ => {
+            let Some((x0, x1, y0, y1)) = c.clip(at) else { return };
+            if img.width == 0 || img.height == 0 || img.rgba.len() < img.width as usize * img.height as usize * 4 {
+                return;
+            }
+            let xs: Vec<Sample> = (x0..x1).map(|x| Sample::new(x as i64 - at.x as i64, at.w as i64, img.width)).collect();
+            for y in y0..y1 {
+                let sy = Sample::new(y as i64 - at.y as i64, at.h as i64, img.height);
+                let rows = [sy.i0 as usize * img.width as usize, sy.i1 as usize * img.width as usize];
+                for (x, sx) in (x0..x1).zip(&xs) {
+                    let taps = [
+                        (rows[0] + sx.i0 as usize, (256 - sx.f) * (256 - sy.f)),
+                        (rows[0] + sx.i1 as usize, sx.f * (256 - sy.f)),
+                        (rows[1] + sx.i0 as usize, (256 - sx.f) * sy.f),
+                        (rows[1] + sx.i1 as usize, sx.f * sy.f),
+                    ];
+                    let (mut a, mut r, mut g, mut b) = (0u64, 0u64, 0u64, 0u64);
+                    for (i, wt) in taps {
+                        let p = &img.rgba[i * 4..i * 4 + 4];
+                        let wa = wt as u64 * p[3] as u64;
+                        a += wa;
+                        r += wa * p[0] as u64;
+                        g += wa * p[1] as u64;
+                        b += wa * p[2] as u64;
+                    }
+                    if a == 0 {
+                        continue;
+                    }
+                    let colour = |v: u64| ((v + a / 2) / a) as u8;
+                    let cover = ((a + 32768) >> 16) * alpha as u64 / 255;
+                    c.blend(x, y, Rgb(colour(r), colour(g), colour(b)), cover as u8);
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

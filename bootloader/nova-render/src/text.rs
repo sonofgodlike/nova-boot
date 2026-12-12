@@ -112,10 +112,21 @@ pub fn measure(assets: &Assets, family: &str, size: u16, text: &str) -> (i32, i3
 /// drawn when the font is not loaded.
 #[allow(clippy::too_many_arguments)] // the signature the renderer and app share
 pub fn draw_text(c: &mut Canvas, assets: &Assets, family: &str, size: u16, text: &str, x: i32, y: i32, color: Rgb) -> i32 {
+    draw_text_alpha(c, assets, family, size, text, x, y, color, 255)
+}
+
+/// [`draw_text`] faded: `alpha` 0-255 scales every glyph pixel's coverage (255 draws exactly as
+/// `draw_text`). Still measures and returns the width when fully transparent.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_text_alpha(c: &mut Canvas, assets: &Assets, family: &str, size: u16, text: &str, x: i32, y: i32, color: Rgb, alpha: u8) -> i32 {
     let Some(f) = face(assets, family, size) else { return 0 };
     let (glyphs, width) = f.layout(text);
     let baseline = y as i64 + f.ascent as i64;
     let limit = glyph_limit(size);
+    if alpha == 0 {
+        return width;
+    }
+    let fade = |a: u8| if alpha == 255 { a } else { ((a as u32 * alpha as u32 + 127) / 255) as u8 };
     for g in glyphs {
         let m = f.font.metrics_indexed(g.glyph, f.px);
         let (w, h) = (m.width as i64, m.height as i64);
@@ -132,7 +143,7 @@ pub fn draw_text(c: &mut Canvas, assets: &Assets, family: &str, size: u16, text:
             continue;
         }
         if g.missing || oversized {
-            outline(c, left, top, w, h, (size as i64 / 16).max(1), color);
+            outline(c, left, top, w, h, (size as i64 / 16).max(1), color, alpha);
             continue;
         }
         let raster = || {
@@ -144,7 +155,7 @@ pub fn draw_text(c: &mut Canvas, assets: &Assets, family: &str, size: u16, text:
         assets.with_glyph(family, size, g.glyph, raster, |width, coverage| {
             for (i, &a) in coverage.iter().enumerate() {
                 let (gx, gy) = ((i % width) as i64, (i / width) as i64);
-                c.blend(to_i32(left + gx), to_i32(top + gy), color, a);
+                c.blend(to_i32(left + gx), to_i32(top + gy), color, fade(a));
             }
         });
     }
@@ -156,15 +167,17 @@ fn to_i32(v: i64) -> i32 {
 }
 
 /// A `t`-pixel outline of the `w` x `h` box at `(left, top)`; all in i64 so nothing overflows.
-fn outline(c: &mut Canvas, left: i64, top: i64, w: i64, h: i64, t: i64, color: Rgb) {
+#[allow(clippy::too_many_arguments)]
+fn outline(c: &mut Canvas, left: i64, top: i64, w: i64, h: i64, t: i64, color: Rgb, alpha: u8) {
     let rect = |x: i64, y: i64, w: i64, h: i64| PxRect { x: to_i32(x), y: to_i32(y), w: to_i32(w), h: to_i32(h) };
     for r in [
         rect(left, top, w, t),
         rect(left, top + h - t, w, t),
-        rect(left, top, t, h),
-        rect(left + w - t, top, t, h),
+        // The sides between the top and bottom bars, so no pixel is blended twice when faded.
+        rect(left, top + t, t, h - 2 * t),
+        rect(left + w - t, top + t, t, h - 2 * t),
     ] {
-        c.fill_rect(r, color, 100);
+        c.fill_rect_alpha(r, color, alpha);
     }
 }
 
@@ -349,6 +362,27 @@ mod tests {
         draw_text(&mut c, &a, "Main", 24, text, -100, -10, WHITE);
         draw_text(&mut c, &a, "Main", 24, text, i32::MAX - 5, i32::MAX - 5, WHITE);
         draw_text(&mut c, &a, "Main", 200, text, i32::MIN, i32::MIN, WHITE);
+    }
+
+    #[test]
+    fn faded_text() {
+        let a = assets();
+        // "\u{e000}" has no glyph: its box is faded too.
+        let text = "Fade \u{e000}";
+        let mut full = Canvas::new(200, 50, BLACK);
+        let mut same = Canvas::new(200, 50, BLACK);
+        let w = draw_text(&mut full, &a, "Main", 24, text, 5, 5, WHITE);
+        assert_eq!(draw_text_alpha(&mut same, &a, "Main", 24, text, 5, 5, WHITE, 255), w);
+        assert!(full.pixels == same.pixels, "alpha 255 is draw_text");
+        let mut none = Canvas::new(200, 50, BLACK);
+        assert_eq!(draw_text_alpha(&mut none, &a, "Main", 24, text, 5, 5, WHITE, 0), w);
+        assert_eq!(painted(&none), None);
+        let mut half = Canvas::new(200, 50, BLACK);
+        draw_text_alpha(&mut half, &a, "Main", 24, text, 5, 5, WHITE, 128);
+        let max = |c: &Canvas| c.pixels.iter().map(|&p| p & 0xff).max().unwrap();
+        assert_eq!(max(&full), 255);
+        assert!((126..=130).contains(&max(&half)), "{}", max(&half));
+        assert!(full.pixels.iter().zip(&half.pixels).all(|(&f, &h)| (f & 0xff) >= (h & 0xff)));
     }
 
     #[test]

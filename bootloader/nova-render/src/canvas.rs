@@ -13,6 +13,18 @@ pub struct PxRect {
     pub h: i32,
 }
 
+impl PxRect {
+    /// The part of `self` inside `other` (empty, with `w` or `h` of 0, when they do not overlap).
+    pub fn intersect(self, other: PxRect) -> PxRect {
+        let x0 = (self.x as i64).max(other.x as i64);
+        let y0 = (self.y as i64).max(other.y as i64);
+        let x1 = (self.x as i64 + (self.w as i64).max(0)).min(other.x as i64 + (other.w as i64).max(0));
+        let y1 = (self.y as i64 + (self.h as i64).max(0)).min(other.y as i64 + (other.h as i64).max(0));
+        let c = |v: i64| v.clamp(i32::MIN as i64, i32::MAX as i64) as i32;
+        PxRect { x: c(x0), y: c(y0), w: c((x1 - x0).max(0)), h: c((y1 - y0).max(0)) }
+    }
+}
+
 #[derive(Clone)]
 pub struct Canvas {
     pub width: u32,
@@ -37,7 +49,7 @@ fn blend_px(d: u32, c: Rgb, alpha: u8) -> u32 {
 }
 
 /// Opacity 0-100 (as in the theme file) to 0-255.
-fn opacity_to_alpha(opacity: u8) -> u8 {
+pub fn opacity_to_alpha(opacity: u8) -> u8 {
     ((opacity.min(100) as u32 * 255 + 50) / 100) as u8
 }
 
@@ -138,10 +150,19 @@ impl Canvas {
         }
     }
 
+    /// The current clip rect.
+    pub fn clip_rect(&self) -> Option<PxRect> {
+        self.clip_rect
+    }
+
     /// Fills `r` with `c`; `opacity` is 0-100 percent.
     pub fn fill_rect(&mut self, r: PxRect, c: Rgb, opacity: u8) {
+        self.fill_rect_alpha(r, c, opacity_to_alpha(opacity))
+    }
+
+    /// Fills `r` with `c` blended with `a` 0-255.
+    pub fn fill_rect_alpha(&mut self, r: PxRect, c: Rgb, a: u8) {
         let Some((x0, x1, y0, y1)) = self.clip(r) else { return };
-        let a = opacity_to_alpha(opacity);
         for y in y0..y1 {
             self.fill_span(y, x0, x1, c, a);
         }
@@ -149,12 +170,19 @@ impl Canvas {
 
     /// Like [`fill_rect`](Self::fill_rect) with anti-aliased rounded corners.
     pub fn fill_round_rect(&mut self, r: PxRect, radius: u16, c: Rgb, opacity: u8) {
+        self.fill_round_rect_alpha(r, radius, c, opacity_to_alpha(opacity))
+    }
+
+    /// Like [`fill_round_rect`](Self::fill_round_rect) with `alpha` 0-255.
+    pub fn fill_round_rect_alpha(&mut self, r: PxRect, radius: u16, c: Rgb, alpha: u8) {
         let Some((x0, x1, y0, y1)) = self.clip(r) else { return };
-        let alpha = opacity_to_alpha(opacity);
+        if alpha == 0 {
+            return;
+        }
         let a = alpha as f32;
         let rad = (radius as i32).min(r.w / 2).min(r.h / 2);
         if rad <= 0 {
-            return self.fill_rect(r, c, opacity);
+            return self.fill_rect_alpha(r, c, alpha);
         }
         let rf = rad as f32;
         // Corner circle centres, relative to the rect's own origin.
@@ -201,6 +229,66 @@ impl Canvas {
             }
             if end > start {
                 self.fill_span(y, start, end, c, alpha);
+            }
+        }
+    }
+
+    /// A `t` pixel wide border just inside `r`, with anti-aliased rounded corners of `radius`
+    /// (the inner edge rounded by `radius - t`), blended with `alpha` 0-255. Straight parts are
+    /// filled as rectangles; only the corner squares are worked out pixel by pixel.
+    pub fn stroke_round_rect(&mut self, r: PxRect, radius: u16, t: i32, c: Rgb, alpha: u8) {
+        if r.w <= 0 || r.h <= 0 || t <= 0 || alpha == 0 {
+            return;
+        }
+        if t as i64 * 2 >= r.w.min(r.h) as i64 {
+            return self.fill_round_rect_alpha(r, radius, c, alpha);
+        }
+        let rad = (radius as i32).min(r.w / 2).min(r.h / 2);
+        let k = rad.max(t);
+        let (x, y, w, h) = (r.x as i64, r.y as i64, r.w as i64, r.h as i64);
+        let (k6, t6) = (k as i64, t as i64);
+        let rect = |x: i64, y: i64, w: i64, h: i64| PxRect {
+            x: x.clamp(i32::MIN as i64, i32::MAX as i64) as i32,
+            y: y.clamp(i32::MIN as i64, i32::MAX as i64) as i32,
+            w: w.clamp(0, i32::MAX as i64) as i32,
+            h: h.clamp(0, i32::MAX as i64) as i32,
+        };
+        for side in [
+            rect(x + k6, y, w - 2 * k6, t6),
+            rect(x + k6, y + h - t6, w - 2 * k6, t6),
+            rect(x, y + k6, t6, h - 2 * k6),
+            rect(x + w - t6, y + k6, t6, h - 2 * k6),
+        ] {
+            self.fill_rect_alpha(side, c, alpha);
+        }
+        // Coverage of a pixel centre (px, py), relative to the rect, by the rounded rect `w` x `h`
+        // at `o` (both edges inset by `o`) with corner radius `rr`.
+        let cover = |px: f32, py: f32, o: f32, rr: f32| -> f32 {
+            let (l, tp, rt, bt) = (o, o, w as f32 - o, h as f32 - o);
+            if px < l || py < tp || px > rt || py > bt {
+                return 0.0;
+            }
+            let cx = px.clamp(l + rr, rt - rr);
+            let cy = py.clamp(tp + rr, bt - rr);
+            let (dx, dy) = (px - cx, py - cy);
+            if dx == 0.0 && dy == 0.0 {
+                return 1.0;
+            }
+            (rr - sqrt(dx * dx + dy * dy) + 0.5).clamp(0.0, 1.0)
+        };
+        let (rf, inner) = (rad as f32, (rad - t).max(0) as f32);
+        for (cx0, cy0) in [(0, 0), (w - k6, 0), (0, h - k6), (w - k6, h - k6)] {
+            // Only the visible part of the corner square.
+            let Some((bx0, bx1, by0, by1)) = self.clip(rect(x + cx0, y + cy0, k6, k6)) else { continue };
+            for by in by0..by1 {
+                let py = (by as i64 - y) as f32 + 0.5;
+                for bx in bx0..bx1 {
+                    let px = (bx as i64 - x) as f32 + 0.5;
+                    let cov = cover(px, py, 0.0, rf) - cover(px, py, t as f32, inner);
+                    if cov > 0.0 {
+                        self.blend(bx, by, c, (alpha as f32 * cov.min(1.0) + 0.5) as u8);
+                    }
+                }
             }
         }
     }
@@ -623,5 +711,63 @@ mod tests {
         c.fill_round_rect(PxRect { x: 0, y: 0, w: 5, h: 5 }, 2, WHITE, 100);
         c.blend(0, 0, WHITE, 255);
         assert_eq!(c.get(0, 0), BLACK);
+    }
+
+    #[test]
+    fn alpha_fills_match_opacity_fills() {
+        for op in [0u8, 1, 37, 50, 99, 100] {
+            let (mut a, mut b) = (noisy(40, 30), noisy(40, 30));
+            let r = PxRect { x: 3, y: 2, w: 30, h: 21 };
+            a.fill_round_rect(r, 7, Rgb(10, 200, 30), op);
+            b.fill_round_rect_alpha(r, 7, Rgb(10, 200, 30), opacity_to_alpha(op));
+            assert!(a.pixels == b.pixels, "{op}");
+            a.fill_rect(r, Rgb(1, 2, 3), op);
+            b.fill_rect_alpha(r, Rgb(1, 2, 3), opacity_to_alpha(op));
+            assert!(a.pixels == b.pixels, "{op}");
+        }
+    }
+
+    #[test]
+    fn stroke_draws_a_border_only() {
+        for radius in [0u16, 3, 8, 100] {
+            let mut c = Canvas::new(40, 30, BLACK);
+            let r = PxRect { x: 5, y: 5, w: 30, h: 20 };
+            c.stroke_round_rect(r, radius, 2, WHITE, 255);
+            // Middle of each side is fully painted 2 px deep, the inside not at all.
+            for (x, y) in [(20, 5), (20, 6), (20, 24), (20, 23), (5, 15), (6, 15), (34, 15), (33, 15)] {
+                // A pill (radius 100) is round even at the middle of its short sides.
+                assert!(c.get(x, y).0 >= 240, "radius {radius} ({x}, {y})");
+            }
+            for (x, y) in [(20, 7), (20, 22), (7, 15), (32, 15), (20, 15), (4, 15), (20, 4)] {
+                assert!(c.get(x, y).0 <= 16, "radius {radius} ({x}, {y})");
+            }
+            assert!((0..30).all(|y| (0..40).all(|x| inside(r, x, y) || c.get(x, y) == BLACK)));
+            if radius >= 3 {
+                assert_eq!(c.get(5, 5), BLACK, "rounded corner left out");
+            }
+        }
+        // Wider than half the rect fills it; empty or clipped-away strokes do nothing.
+        let mut c = Canvas::new(10, 10, BLACK);
+        c.stroke_round_rect(PxRect { x: 0, y: 0, w: 6, h: 6 }, 0, 3, WHITE, 255);
+        assert_eq!(c.get(2, 2), WHITE);
+        c.stroke_round_rect(PxRect { x: 0, y: 0, w: 0, h: 6 }, 0, 1, WHITE, 255);
+        c.stroke_round_rect(PxRect { x: i32::MAX - 5, y: i32::MIN, w: i32::MAX, h: i32::MAX }, u16::MAX, 2, WHITE, 255);
+        let mut big = Canvas::new(20, 20, BLACK);
+        big.stroke_round_rect(PxRect { x: -100_000, y: -100_000, w: 200_000, h: 200_000 }, u16::MAX, 2, WHITE, 255);
+    }
+
+    fn inside(r: PxRect, x: u32, y: u32) -> bool {
+        let (x, y) = (x as i32, y as i32);
+        x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h
+    }
+
+    #[test]
+    fn intersect_rects() {
+        let a = PxRect { x: 0, y: 0, w: 10, h: 10 };
+        assert_eq!(a.intersect(PxRect { x: 5, y: -5, w: 10, h: 10 }), PxRect { x: 5, y: 0, w: 5, h: 5 });
+        let none = a.intersect(PxRect { x: 20, y: 0, w: 5, h: 5 });
+        assert!(none.w <= 0 || none.h <= 0);
+        let huge = PxRect { x: i32::MIN, y: i32::MIN, w: i32::MAX, h: i32::MAX };
+        assert_eq!(huge.intersect(PxRect { x: i32::MAX, y: 0, w: i32::MAX, h: 1 }).w, 0);
     }
 }
