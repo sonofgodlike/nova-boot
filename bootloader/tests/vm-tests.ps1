@@ -3,7 +3,8 @@
 Boots nova-boot in QEMU in a set of scenarios and checks the serial log.
 
 .DESCRIPTION
-Builds nova-boot, fake-os and probe for x86_64-unknown-uefi (and nova-render-cli for
+Builds nova-boot, fake-os and probe for x86_64-unknown-uefi (nova-boot also as the
+release build people install, which some scenarios boot; and nova-render-cli for
 the host, for the golden screenshots), then for each scenario
 makes a fresh ESP folder under tests\out\esp\<scenario> with nova-boot.efi at
 \EFI\BOOT\BOOTX64.EFI and \EFI\nova-boot\nova-boot.efi, runs
@@ -23,6 +24,7 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path $PSScriptRoot -Parent
 $runQemu = Join-Path $PSScriptRoot "run-qemu.ps1"
 $efiDir = Join-Path $root "target\x86_64-unknown-uefi\debug"
+$releaseDir = Join-Path $root "target\x86_64-unknown-uefi\release"
 $espRoot = Join-Path $PSScriptRoot "out\esp"
 $Only = @($Only | ForEach-Object { $_ -split "," } | Where-Object { $_ -ne "" })
 
@@ -37,6 +39,9 @@ try {
     & $cargo build -p nova-boot -p fake-os -p probe --target x86_64-unknown-uefi 2>&1 |
         ForEach-Object { "$_" } | Write-Host
     $buildOk = ($LASTEXITCODE -eq 0)
+    & $cargo build -p nova-boot --release --target x86_64-unknown-uefi 2>&1 |
+        ForEach-Object { "$_" } | Write-Host
+    $buildOk = $buildOk -and ($LASTEXITCODE -eq 0)
     & $cargo build -p nova-render-cli 2>&1 | ForEach-Object { "$_" } | Write-Host
     $buildOk = $buildOk -and ($LASTEXITCODE -eq 0)
     $ErrorActionPreference = "Stop"
@@ -47,12 +52,12 @@ if (-not $buildOk) { Write-Host "BUILD FAILED (scenarios will fail)" -Foreground
 
 # --- helpers -----------------------------------------------------------------
 
-function New-Esp([string]$name) {
+function New-Esp([string]$name, [bool]$release = $false) {
     $esp = Join-Path $espRoot $name
     if (Test-Path $esp) { Remove-Item $esp -Recurse -Force }
     New-Item -ItemType Directory -Force (Join-Path $esp "EFI\BOOT") | Out-Null
     New-Item -ItemType Directory -Force (Join-Path $esp "EFI\nova-boot") | Out-Null
-    $boot = Join-Path $efiDir "nova-boot.efi"
+    $boot = Join-Path $(if ($release) { $releaseDir } else { $efiDir }) "nova-boot.efi"
     if (-not (Test-Path $boot)) { throw "nova-boot.efi was not built" }
     Copy-Item $boot (Join-Path $esp "EFI\BOOT\BOOTX64.EFI")
     Copy-Item $boot (Join-Path $esp "EFI\nova-boot\nova-boot.efi")
@@ -124,14 +129,15 @@ $stepsRan = Lacks "[run-qemu] STEPS STOPPED"
 $exitedItself = Lacks "[run-qemu] TIMEOUT"
 
 $results = @()
-function Invoke-Scenario([string]$name, [scriptblock]$setup, [hashtable]$qemu, [object[]]$checks) {
+# `$release` boots the release build of nova-boot instead of the debug one.
+function Invoke-Scenario([string]$name, [scriptblock]$setup, [hashtable]$qemu, [object[]]$checks, [bool]$release = $false) {
     if ($Only.Count -gt 0 -and $Only -notcontains $name) { return }
     Write-Host "--- $name"
     $failures = @()
     try {
         $script:scenario = $name
         $script:extraVolumes = @()
-        $esp = New-Esp $name
+        $esp = New-Esp $name $release
         & $setup $esp | Out-Null
         $log = & $runQemu -Esp (@($esp) + $script:extraVolumes) -Name "vm-$name" @qemu
         foreach ($check in $checks) {
@@ -326,10 +332,12 @@ $themeDir = "EFI\nova-boot\theme"
 # (at start and after each return from text mode).
 $drew = "nova-boot: drew theme "
 
-# Copies a test theme to the ESP; `$without` names files to leave out.
+# Copies a test theme to the ESP; `$without` names files to leave out. Themes other
+# than "basic" hold only their theme.json and use basic's images and font.
 function Add-Theme([string]$esp, [string]$theme, [string[]]$without = @()) {
     $dest = Join-Path $esp $themeDir
-    Copy-Item -Recurse (Join-Path $themes $theme) $dest
+    Copy-Item -Recurse (Join-Path $themes "basic") $dest
+    if ($theme -ne "basic") { Copy-Item (Join-Path $themes "$theme\*") $dest -Force }
     foreach ($f in $without) { Remove-Item (Join-Path $dest $f) }
 }
 
@@ -367,12 +375,13 @@ function Test-SameFile([string]$a, [string]$b) {
 # and checks that the screendump `$screen` has exactly the same pixels.
 # Countdown hidden (nova-render-cli's default): the scenarios using this have no
 # boot.conf, so the default entry is "Firmware settings", which never counts down.
-function Test-Golden([string]$log, [string]$theme, [string]$screen, [string]$entries, [int]$selected) {
+# `$extra` are more nova-render-cli flags (for example --time 100000 for a settled animation).
+function Test-Golden([string]$log, [string]$theme, [string]$screen, [string]$entries, [int]$selected, [string[]]$extra = @()) {
     if ($log -notmatch ([regex]::Escape($drew) + '(\d+)x(\d+)')) { return $false }
     # nova-render-cli reports on stderr; that must not stop the script.
     $ErrorActionPreference = "Continue"
     $expected = $screen -replace '\.ppm$', '-expected.ppm'
-    & $renderCli $theme $Matches[1] $Matches[2] $expected --entries $entries --selected $selected 2>&1 |
+    & $renderCli $theme $Matches[1] $Matches[2] $expected --entries $entries --selected $selected @extra 2>&1 |
         ForEach-Object { "$_" } | Out-Null
     if ($LASTEXITCODE -ne 0) { return $false }
     if (Test-SameFile $screen $expected) { return $true }
@@ -383,6 +392,18 @@ function Test-Golden([string]$log, [string]$theme, [string]$screen, [string]$ent
 }
 
 $builtIns = "Firmware settings:firmware,Reboot:reboot"
+# Serial lines: a frame that no longer moves shows selection N; frame times while animating.
+$settled = "nova-boot: settled, selected "
+$animating = "nova-boot: animating: "
+$settledFlags = @("--time", "100000")
+
+# Sets values in the ESP's theme.json: `$edit` gets the parsed theme.
+function Edit-Theme([string]$esp, [scriptblock]$edit) {
+    $file = Join-Path $esp "$themeDir\theme.json"
+    $t = Get-Content $file -Raw | ConvertFrom-Json
+    & $edit $t
+    Add-File $esp "$themeDir\theme.json" ($t | ConvertTo-Json -Depth 10)
+}
 
 Invoke-Scenario "theme_draws" {
     param($esp)
@@ -478,8 +499,8 @@ Invoke-Scenario "no_font_falls_back" {
     (Before "Theme not used" "Firmware settings"), (Has "Reboot"), (Lacks $drew), $timedOut
 )
 
-# Down changes the picture (nova-boot does not report that frame, so the
-# test gives it 4 s); Enter starts fake-os, which returns; after the error
+# Down changes the picture (nova-boot reports the frame with the new
+# selection); Enter starts fake-os, which returns; after the error
 # message the themed menu is drawn again exactly as before.
 Invoke-Scenario "keys_work_themed" {
     param($esp)
@@ -488,7 +509,7 @@ Invoke-Scenario "keys_work_themed" {
     Add-Config $esp "timeout = -1`r`n[entry]`r`ntitle = Fake tool`r`nkind = efi`r`npath = EFI/tools/fake.efi`r`noptions = exit`r`n"
 } @{ TimeoutSec = 180; StopAfterSteps = $true; Steps = @(
         "wait:$($drew)", "dump:$(Get-Screen 'keys_first')",
-        "key:down", "sleep:4000", "dump:$(Get-Screen 'keys_down')",
+        "key:down", "wait:$($settled)1", "dump:$(Get-Screen 'keys_down')",
         "key:up", "key:ret", "wait:FAKE-OS STARTED: exit",
         "wait:Press any key", "key:spc", "wait:$($drew)", "dump:$(Get-Screen 'keys_back')"
     ) } @(
@@ -509,6 +530,110 @@ Invoke-Scenario "escape_hatch_skips_theme" {
     (Before "Theme skipped" "Firmware settings"), (Has "Reboot"), (Has "No boot.conf found"),
     (Lacks $drew), $stepsRan, $timedOut
 )
+
+# --- animations ----------------------------------------------------------------
+
+# Entrance, glide, icon scale and exit: the first frame is mid-entrance; once
+# settled the screen equals nova-render-cli long after the start.
+Invoke-Scenario "animated_settles_golden" {
+    param($esp)
+    Add-Theme $esp "animated"
+} @{ TimeoutSec = 120; StopAfterSteps = $true; Steps = @(
+        "wait:$drew", "dump:$(Get-Screen 'animated_first')", "wait:$($settled)0", "dump:$(Get-Screen 'animated_settled')") } @(
+    (Lacks "Theme not used"), $stepsRan,
+    (Check "the entrance was playing at first" { param($l) -not (Test-SameFile (Get-Screen "animated_first") (Get-Screen "animated_settled")) }),
+    (Check "settled screen equals nova-render-cli --time 100000" {
+            param($l) Test-Golden $l (Join-Path $espRoot "animated_settles_golden\$themeDir") (Get-Screen "animated_settled") $builtIns 0 $settledFlags
+        })
+)
+
+# A live background keeps moving: two screens 2 s apart (a frame-time line between) differ.
+Invoke-Scenario "live_background_changes" {
+    param($esp)
+    Add-Theme $esp "starfield"
+} @{ TimeoutSec = 120; StopAfterSteps = $true; Steps = @(
+        "wait:$drew", "dump:$(Get-Screen 'live_a')", "wait:$animating", "dump:$(Get-Screen 'live_b')") } @(
+    (Lacks "Theme not used"), $stepsRan, (Matches "animating: \d+ frames in \d+ ms, average \d+\.\d ms per frame"),
+    (Check "the background moved" { param($l) -not (Test-SameFile (Get-Screen "live_a") (Get-Screen "live_b")) })
+)
+
+# The countdown starts the entry: the exit animation plays, the entry starts and
+# returns; the entrance plays again and the menu settles as nova-render-cli draws it.
+Invoke-Scenario "exit_animation_starts_entry" {
+    param($esp)
+    Add-Theme $esp "animated"
+    Add-FakeOs $esp "EFI\tools\fake.efi"
+    Add-Config $esp "timeout = 2`r`n[entry]`r`ntitle = Fake tool`r`nkind = efi`r`npath = EFI/tools/fake.efi`r`noptions = exit`r`n"
+} @{ TimeoutSec = 180; StopAfterSteps = $true; Steps = @(
+        "wait:$drew", "wait:nova-boot: exit animation played", "wait:FAKE-OS STARTED: exit",
+        "wait:Press any key", "key:spc", "wait:$drew", "wait:$($settled)0", "dump:$(Get-Screen 'exit_back')") } @(
+    (Lacks "Theme not used"), $stepsRan, (Matches "exit animation played: \d+ frames in \d+ ms"),
+    (Before "exit animation played" "FAKE-OS STARTED: exit"),
+    (Check "menu shown again, settled, as nova-render-cli draws it" {
+            param($l) Test-Golden $l (Join-Path $espRoot "exit_animation_starts_entry\$themeDir") (Get-Screen "exit_back") "Fake tool,$builtIns" 0 $settledFlags
+        })
+)
+
+# A key pressed during a long exit animation skips it; the entry still starts.
+Invoke-Scenario "key_skips_exit_animation" {
+    param($esp)
+    Add-Theme $esp "animated"
+    Edit-Theme $esp { param($t) $t.animation.exit.duration_ms = 8000 }
+    Add-FakeOs $esp "EFI\tools\fake.efi"
+    Add-Config $esp "timeout = -1`r`n[entry]`r`ntitle = Fake tool`r`nkind = efi`r`npath = EFI/tools/fake.efi`r`n"
+} @{ TimeoutSec = 120; Steps = @("wait:$($settled)0", "key:ret", "key:spc") } @(
+    (Lacks "Theme not used"), $stepsRan, (Has "nova-boot: exit animation skipped"),
+    (Before "exit animation skipped" "FAKE-OS STARTED"), $exitedItself
+)
+
+# Down during a long entrance: the entrance jumps to its end, the highlight
+# moves, and the settled screen has the second entry selected.
+Invoke-Scenario "key_during_entrance" {
+    param($esp)
+    Add-Theme $esp "animated"
+    Edit-Theme $esp { param($t) $t.animation.entrance.duration_ms = 6000 }
+} @{ TimeoutSec = 120; StopAfterSteps = $true; Steps = @(
+        "wait:$drew", "key:down", "wait:nova-boot: entrance skipped", "wait:$($settled)1", "dump:$(Get-Screen 'entrance_key')") } @(
+    (Lacks "Theme not used"), $stepsRan, (Lacks "$($settled)0"),
+    (Check "settled screen equals nova-render-cli with Reboot selected" {
+            param($l) Test-Golden $l (Join-Path $espRoot "key_during_entrance\$themeDir") (Get-Screen "entrance_key") $builtIns 1 $settledFlags
+        })
+)
+
+# Frame times of the release build with heavy themes: a live background, a
+# 300 px panel radius drawn every frame, entrance and breathe. The lines are
+# in tests\out\vm-heavy_*_release.log.
+function Edit-Heavy($t) {
+    $t.menu.rect.x.pct = 10.0; $t.menu.rect.y.pct = 10.0
+    $t.menu.rect.w.pct = 80.0; $t.menu.rect.h.pct = 85.0
+    $t.menu.panel.radius = 300
+}
+Invoke-Scenario "heavy_starfield_release" {
+    param($esp)
+    Add-Theme $esp "starfield"
+    Edit-Theme $esp { param($t) Edit-Heavy $t }
+} @{ TimeoutSec = 120; StopAfterSteps = $true; Steps = @("wait:$drew", "wait:$animating", "wait:$animating", "wait:$animating") } @(
+    (Lacks "Theme not used"), $stepsRan, (Matches "animating: \d+ frames in \d+ ms, average \d+\.\d ms")
+) $true
+
+Invoke-Scenario "heavy_matrix_release" {
+    param($esp)
+    Add-Theme $esp "starfield"
+    Edit-Theme $esp { param($t) Edit-Heavy $t; $t.background.effect.kind = "matrix" }
+} @{ TimeoutSec = 120; StopAfterSteps = $true; Steps = @("wait:$drew", "wait:$animating", "wait:$animating", "wait:$animating") } @(
+    (Lacks "Theme not used"), $stepsRan, (Matches "animating: \d+ frames in \d+ ms, average \d+\.\d ms")
+) $true
+
+# The animated theme with the release build settles exactly as nova-render-cli draws it.
+Invoke-Scenario "release_animated_golden" {
+    param($esp)
+    Add-Theme $esp "animated"
+} @{ TimeoutSec = 120; StopAfterSteps = $true; Steps = @("wait:$($settled)0", "dump:$(Get-Screen 'release_animated')") } @(
+    (Lacks "Theme not used"), $stepsRan,
+    (Check "settled screen equals nova-render-cli --time 100000" {
+            param($l) Test-Golden $l (Join-Path $espRoot "release_animated_golden\$themeDir") (Get-Screen "release_animated") $builtIns 0 $settledFlags
+        })
+) $true
 
 # --- summary -----------------------------------------------------------------
 
