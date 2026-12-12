@@ -468,4 +468,27 @@ mod tests {
         assert_eq!(l["maxFontBytes"], MAX_FONT_BYTES);
         assert_eq!(l.as_object().unwrap().len(), 8);
     }
+
+    /// MOTION_LIMITS and EASINGS in model.ts are motion.rs' (written by Vitest to motion-limits.json).
+    #[test]
+    fn motion_limits_in_model_ts_match_motion_rs() {
+        use nova_render::motion::*;
+        let l: serde_json::Value = serde_json::from_str(&fixture("motion-limits.json")).unwrap();
+        assert_eq!(l["minSpeed"], MIN_SPEED);
+        assert_eq!(l["maxSpeed"], MAX_SPEED);
+        assert_eq!(l["maxDurationMs"], MAX_DURATION_MS);
+        assert_eq!(l["maxStaggerMs"], MAX_STAGGER_MS);
+        assert_eq!(l["maxDistance"], MAX_DISTANCE);
+        assert_eq!(l["minPeriodMs"], MIN_PERIOD_MS);
+        assert_eq!(l["maxPeriodMs"], u16::MAX);
+        assert_eq!(l["maxIconScale"], MAX_ICON_SCALE);
+        assert_eq!(l["maxEffectColors"], MAX_EFFECT_COLORS);
+        assert_eq!(l["maxColumns"], MAX_COLUMNS);
+        let easings = l["easings"].as_object().unwrap();
+        assert_eq!(easings.len(), EASINGS.len());
+        for (name, p) in EASINGS {
+            assert_eq!(easings[name], serde_json::json!(p), "{name}");
+        }
+        assert_eq!(l.as_object().unwrap().len(), 11);
+    }
 }
