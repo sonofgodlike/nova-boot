@@ -149,6 +149,15 @@ impl Frame {
     }
 }
 
+/// Entries per row as `theme`'s menu lays out `count` entries on a `w` x `h` screen: the grid's
+/// columns that fit (at most `menu.columns`), 1 for a list or row or when nothing is shown. The
+/// boot menu's Up and Down move this many entries.
+pub fn menu_columns(theme: &Theme, w: u32, h: u32, count: usize) -> usize {
+    let m = &theme.menu;
+    let area = inset(rect_px(&m.rect, w, h), m.panel.as_ref().map_or(0, |p| p.padding));
+    place(m, area, count, 0).map_or(1, |p| p.columns())
+}
+
 /// How far the animations have got in one frame. Without a pose everything is settled: as at the
 /// end of every animation.
 struct Motion<'a> {
@@ -1125,6 +1134,29 @@ mod tests {
         let mask = RoundMask::with_alpha(&c, r, 300, 128);
         let kept = time(&mut c, &|c| c.fill_mask(&mask, Rgb(0, 0, 0), 128));
         println!("heavy panel: {fresh:.2} ms with its corners worked out, {kept:.2} ms with the mask");
+    }
+
+    /// Up and Down move a whole row of the grid as drawn: fewer columns in a narrow menu.
+    #[test]
+    fn menu_columns_as_laid_out() {
+        let grid = |columns: u8, width_px: i32| {
+            theme_with(|v| {
+                v["menu"]["layout"] = "grid".into();
+                v["menu"]["columns"] = columns.into();
+                v["menu"]["item_height"] = 40.into();
+                v["menu"]["rect"]["w"] = serde_json::json!({ "pct": 0.0, "px": width_px });
+            })
+        };
+        // Panel padding 6 each side; items 40 + spacing 4.
+        assert_eq!(menu_columns(&grid(4, 500), 1280, 800, 9), 4);
+        assert_eq!(menu_columns(&grid(4, 12 + 40 * 2 + 4), 1280, 800, 9), 2, "two fit");
+        assert_eq!(menu_columns(&grid(4, 500), 1280, 800, 3), 3, "fewer entries than columns");
+        assert_eq!(menu_columns(&grid(4, 500), 1280, 800, 0), 1);
+        assert_eq!(menu_columns(&grid(4, 0), 1280, 800, 9), 1, "nothing shown");
+        for layout in ["list", "row"] {
+            let t = theme_with(|v| v["menu"]["layout"] = layout.into());
+            assert_eq!(menu_columns(&t, 1280, 800, 9), 1, "{layout}");
+        }
     }
 
     #[test]

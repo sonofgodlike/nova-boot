@@ -445,4 +445,22 @@ describe("menu items", () => {
     expect(moveSelection(t, SIZE_PLACE, 8, 4, "ArrowLeft")).toBe(3);
     expect(moveSelection(t, SIZE_PLACE, 0, 0, "ArrowDown")).toBe(0);
   });
+
+  it("moves a grid row by the columns that fit, as nova-boot does", () => {
+    const t = defaultTheme("bg.png");
+    t.menu.layout = "grid";
+    t.menu.columns = 4;
+    t.menu.item_height = 100;
+    // Two items of 100 + spacing 8 fit in 208 px: rows of 2, not 4.
+    t.menu.rect.w = { pct: 0, px: 208 };
+    expect(placeItems(t, SIZE_PLACE, 8, 0).cols).toBe(2);
+    expect(moveSelection(t, SIZE_PLACE, 8, 1, "ArrowDown")).toBe(3);
+    expect(moveSelection(t, SIZE_PLACE, 8, 3, "ArrowUp")).toBe(1);
+    expect(moveSelection(t, SIZE_PLACE, 8, 1, "ArrowRight")).toBe(2);
+    expect(moveSelection(t, SIZE_PLACE, 8, 2, "ArrowLeft")).toBe(1);
+    // Row and list layouts: Up/Down and Left/Right all move by one.
+    t.menu.layout = "row";
+    expect(moveSelection(t, SIZE_PLACE, 8, 1, "ArrowDown")).toBe(2);
+    expect(moveSelection(t, SIZE_PLACE, 8, 1, "ArrowLeft")).toBe(0);
+  });
 });

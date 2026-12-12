@@ -162,6 +162,13 @@ impl Screen {
         }
     }
 
+    /// Entries per row as the menu is laid out on this screen (grid columns that fit; 1 for a
+    /// list or row), for Up and Down.
+    pub fn columns(&self) -> usize {
+        let (w, h) = self.gfx.size();
+        nova_render::scene::menu_columns(&self.theme, w, h, self.entries.len())
+    }
+
     /// Whether the picture is still changing on its own at `now`.
     pub fn busy(&self, now: u64) -> bool {
         self.animator.busy(&self.theme, self.clip, self.entries.len(), now)

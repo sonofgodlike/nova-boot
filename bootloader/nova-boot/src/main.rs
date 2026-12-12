@@ -71,6 +71,10 @@ fn main() -> Status {
 
     let clock = clock::Clock::calibrate();
     let mut screen = own.and_then(|volume| load_theme(volume, &entries, menu.selected, clock, &mut notices));
+    // Up and Down move a whole row of a grid, as the themed screen lays it out.
+    if let Some(s) = &screen {
+        menu.set_columns(s.columns());
+    }
 
     let mut redraw = true;
     let mut next_second = clock.now_ms() + 1000;
@@ -131,6 +135,8 @@ fn main() -> Status {
                 None => {
                     // Graphics are gone: say so and use the text menu from now on.
                     screen = None;
+                    // The text menu is a list.
+                    menu.set_columns(1);
                     console::reset();
                     notices.insert(0, "Theme not used: graphics mode lost".into());
                     redraw = true;

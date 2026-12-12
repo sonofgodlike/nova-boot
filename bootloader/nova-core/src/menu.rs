@@ -6,6 +6,8 @@ use alloc::vec::Vec;
 pub enum Key {
     Up,
     Down,
+    Left,
+    Right,
     Home,
     End,
     Enter,
@@ -30,11 +32,26 @@ pub struct Menu {
     pub selected: usize,
     pub countdown: Option<u32>,
     len: usize,
+    /// Entries per row as laid out on screen: Up and Down move this many, Left and Right one.
+    columns: usize,
 }
 
 impl Menu {
     pub fn new(len: usize, default: usize, timeout: Option<u32>) -> Menu {
-        Menu { selected: default.min(len.saturating_sub(1)), countdown: timeout, len }
+        Menu { selected: default.min(len.saturating_sub(1)), countdown: timeout, len, columns: 1 }
+    }
+
+    /// Entries per row as the screen lays them out (a grid); 1 (also for 0) for a list or row.
+    pub fn set_columns(&mut self, columns: usize) {
+        self.columns = columns.max(1);
+    }
+
+    /// The entry `back` before or `ahead` after the selected one; the selection stays when there is none.
+    fn step(&mut self, back: usize, ahead: usize) {
+        let next = if back > 0 { self.selected.checked_sub(back) } else { self.selected.checked_add(ahead) };
+        if let Some(i) = next.filter(|&i| i < self.len) {
+            self.selected = i;
+        }
     }
 
     pub fn handle(&mut self, ev: Event) -> Outcome {
@@ -52,8 +69,10 @@ impl Menu {
                 self.stop_countdown();
                 let last = self.len.saturating_sub(1);
                 match key {
-                    Key::Up => self.selected = self.selected.saturating_sub(1),
-                    Key::Down => self.selected = (self.selected + 1).min(last),
+                    Key::Up => self.step(self.columns, 0),
+                    Key::Down => self.step(0, self.columns),
+                    Key::Left => self.step(1, 0),
+                    Key::Right => self.step(0, 1),
                     Key::Home => self.selected = 0,
                     Key::End => self.selected = last,
                     Key::Enter if self.len > 0 => return Outcome::Run(self.selected),
@@ -188,6 +207,51 @@ mod tests {
         assert_eq!(m.selected, 0);
         assert_eq!(m.handle(Event::Key(Key::End)), Outcome::Redraw);
         assert_eq!(m.selected, 2);
+    }
+
+    #[test]
+    fn left_right_move_by_one() {
+        let mut m = Menu::new(3, 0, None);
+        assert_eq!(m.handle(Event::Key(Key::Left)), Outcome::Redraw);
+        assert_eq!(m.selected, 0);
+        m.handle(Event::Key(Key::Right));
+        m.handle(Event::Key(Key::Right));
+        m.handle(Event::Key(Key::Right));
+        assert_eq!(m.selected, 2);
+        m.handle(Event::Key(Key::Left));
+        assert_eq!(m.selected, 1);
+        // In a grid too.
+        m.set_columns(3);
+        m.handle(Event::Key(Key::Right));
+        assert_eq!(m.selected, 2);
+    }
+
+    #[test]
+    fn grid_up_down_move_a_row() {
+        // 8 entries in rows of 3: 0 1 2 / 3 4 5 / 6 7.
+        let mut m = Menu::new(8, 1, Some(5));
+        m.set_columns(3);
+        assert_eq!(m.handle(Event::Key(Key::Down)), Outcome::Redraw);
+        assert_eq!((m.selected, m.countdown), (4, None));
+        m.handle(Event::Key(Key::Down));
+        assert_eq!(m.selected, 7);
+        m.handle(Event::Key(Key::Down));
+        assert_eq!(m.selected, 7, "no row below");
+        m.handle(Event::Key(Key::Left));
+        m.handle(Event::Key(Key::Left));
+        m.handle(Event::Key(Key::Up));
+        assert_eq!(m.selected, 2);
+        m.handle(Event::Key(Key::Up));
+        assert_eq!(m.selected, 2, "no row above");
+        m.handle(Event::Key(Key::Down));
+        m.handle(Event::Key(Key::Down));
+        assert_eq!(m.selected, 5, "no entry below 5");
+        // Back to one column (the text menu): Up and Down move by one again; 0 counts as 1.
+        m.set_columns(0);
+        m.handle(Event::Key(Key::Down));
+        assert_eq!(m.selected, 6);
+        m.handle(Event::Key(Key::Up));
+        assert_eq!(m.selected, 5);
     }
 
     #[test]

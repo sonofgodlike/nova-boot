@@ -40,6 +40,11 @@ pub struct Placement {
 }
 
 impl Placement {
+    /// Items per row: the grid's columns as laid out, 1 for a list or row.
+    pub fn columns(&self) -> usize {
+        self.cols
+    }
+
     /// The rectangle of item `index`, wherever it is (outside `area` when scrolled away).
     pub fn rect(&self, index: usize) -> PxRect {
         let (a, ih) = (self.area, to_i32(self.size));

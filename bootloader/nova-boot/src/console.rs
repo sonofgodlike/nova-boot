@@ -92,6 +92,8 @@ pub fn poll_key() -> Option<Key> {
     Some(match key {
         UefiKey::Special(ScanCode::UP) => Key::Up,
         UefiKey::Special(ScanCode::DOWN) => Key::Down,
+        UefiKey::Special(ScanCode::LEFT) => Key::Left,
+        UefiKey::Special(ScanCode::RIGHT) => Key::Right,
         UefiKey::Special(ScanCode::HOME) => Key::Home,
         UefiKey::Special(ScanCode::END) => Key::End,
         UefiKey::Printable(c) if u16::from(c) == u16::from(b'\r') => Key::Enter,

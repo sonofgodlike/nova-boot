@@ -635,6 +635,20 @@ Invoke-Scenario "release_animated_golden" {
         })
 ) $true
 
+# Grid layout with two columns: Left/Right move by one, Up/Down by a row.
+# Entries: Fake tool, Firmware settings, Reboot (rows: 0 1 / 2).
+Invoke-Scenario "grid_arrow_keys" {
+    param($esp)
+    Add-Theme $esp "basic"
+    Edit-Theme $esp { param($t) $t.menu.layout = "grid"; $t.menu.columns = 2 }
+    Add-FakeOs $esp "EFI\tools\fake.efi"
+    Add-Config $esp "timeout = -1`r`n[entry]`r`ntitle = Fake tool`r`nkind = efi`r`npath = EFI/tools/fake.efi`r`n"
+} @{ TimeoutSec = 120; StopAfterSteps = $true; Steps = @(
+        "wait:$($settled)0", "key:right", "wait:$($settled)1", "key:left", "wait:$($settled)0",
+        "key:down", "wait:$($settled)2", "key:up", "wait:$($settled)0") } @(
+    (Lacks "Theme not used"), $stepsRan
+)
+
 # --- summary -----------------------------------------------------------------
 
 $failed = @($results | Where-Object { -not $_.Passed })
