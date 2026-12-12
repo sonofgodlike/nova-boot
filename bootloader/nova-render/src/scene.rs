@@ -1019,13 +1019,23 @@ mod tests {
 
     #[test]
     fn effect_background_draws_the_panel_each_frame() {
-        let (t, a) = basic();
+        let (_, a) = basic();
         let e = app_entries();
-        // The effect stubs draw nothing yet, so the screen equals the still one: the panel drawn
-        // per frame over the live background matches the baked one.
-        let fx = theme_with(|v| v["background"]["effect"] = serde_json::json!({ "kind": "starfield" }));
-        let still = draw_at(&t, &a, 320, 180, &e, 1, None, None);
-        assert!(draw_at(&fx, &a, 320, 180, &e, 1, pose(1234, 1, 0, None), None).pixels == still.pixels);
+        // An opaque panel over the whole screen hides the effect, so the screen with it (panel
+        // drawn every frame) must equal the one without (panel baked into the frame).
+        let themed = |effect: bool| {
+            theme_with(|v| {
+                let full = serde_json::json!({ "x": {"pct": 0.0, "px": 0}, "y": {"pct": 0.0, "px": 0},
+                    "w": {"pct": 100.0, "px": 0}, "h": {"pct": 100.0, "px": 0} });
+                v["menu"]["rect"] = full;
+                v["menu"]["panel"] = serde_json::json!({ "color": "#203040", "opacity": 100, "radius": 0, "padding": 4 });
+                if effect {
+                    v["background"]["effect"] = serde_json::json!({ "kind": "starfield", "density": 100 });
+                }
+            })
+        };
+        let still = draw_at(&themed(false), &a, 320, 180, &e, 1, None, None);
+        assert!(draw_at(&themed(true), &a, 320, 180, &e, 1, pose(1234, 1, 0, None), None).pixels == still.pixels);
     }
 
     #[test]
