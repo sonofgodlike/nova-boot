@@ -1,6 +1,7 @@
 //! The live preview: draws a theme with nova-render, the same code the bootloader runs, so what the
 //! window shows is what the boot screen shows.
 
+use nova_render::anim::Animator;
 use nova_render::assets::Assets;
 use nova_render::canvas::Canvas;
 use nova_render::scene::{Frame, MenuView, ViewEntry};
@@ -105,11 +106,48 @@ pub(crate) fn read_file(dir: &Path, name: &str) -> Option<Vec<u8>> {
 
 /// XRGB pixels to the RGBA bytes a canvas `ImageData` takes.
 fn rgba(c: &Canvas) -> Vec<u8> {
-    let mut out = Vec::with_capacity(c.pixels.len() * 4);
+    let mut out = Vec::with_capacity(c.pixels.len() * 4 + 1);
     for &p in &c.pixels {
         out.extend_from_slice(&[(p >> 16) as u8, (p >> 8) as u8, p as u8, 255]);
     }
     out
+}
+
+/// `c` at half its width and height (rounded down), each pixel the average of a 2x2 block, as
+/// RGBA bytes: a quarter of the bytes to send while the preview plays.
+fn rgba_half(c: &Canvas) -> Vec<u8> {
+    let (w, h) = (c.width as usize / 2, c.height as usize / 2);
+    let mut out = Vec::with_capacity(w * h * 4 + 1);
+    let at = |x: usize, y: usize| c.pixels[y * c.width as usize + x];
+    for y in 0..h {
+        for x in 0..w {
+            let px = [at(2 * x, 2 * y), at(2 * x + 1, 2 * y), at(2 * x, 2 * y + 1), at(2 * x + 1, 2 * y + 1)];
+            let ch = |shift: u32| ((px.iter().map(|p| (p >> shift) & 0xff).sum::<u32>() + 2) / 4) as u8;
+            out.extend_from_slice(&[ch(16), ch(8), ch(0), 255]);
+        }
+    }
+    out
+}
+
+/// When the preview's menu appeared, its selection changed and an entry was launched, in real
+/// milliseconds of any clock that only goes forward; `now` is the moment to draw (anim.rs `Animator`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MotionArgs {
+    pub now: u64,
+    pub shown_at: u64,
+    pub selected_at: u64,
+    pub from: usize,
+    pub launched_at: Option<u64>,
+}
+
+/// One drawn preview frame.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rendered {
+    /// RGBA bytes, `width * height * 4` (half each way when drawn at half size).
+    pub rgba: Vec<u8>,
+    /// Whether the picture still changes on its own, so another frame is wanted (anim.rs `busy`).
+    pub busy: bool,
 }
 
 /// Loads the theme's fonts and images into the cache unless the ones there are still current.
@@ -144,6 +182,7 @@ pub fn measure_texts(cache: &mut PreviewCache, theme_json: &str, dir: &Path, ite
 
 /// Draws `theme_json` with its files read from `dir`. Files that are missing or broken are left out,
 /// as the bootloader leaves them out; a theme that does not parse or validate gives its problems.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub fn render(
     cache: &mut PreviewCache,
@@ -155,6 +194,25 @@ pub fn render(
     width: u32,
     height: u32,
 ) -> Result<Vec<u8>, Vec<PreviewProblem>> {
+    render_at(cache, theme_json, dir, entries, selected, countdown, width, height, None, None, false).map(|r| r.rgba)
+}
+
+/// [`render`] at a moment of the animations (`motion`; `None` draws the settled, still screen),
+/// with `clock` (hour, minute) where a text holds `{time}`, and at half size when `half`.
+#[allow(clippy::too_many_arguments)]
+pub fn render_at(
+    cache: &mut PreviewCache,
+    theme_json: &str,
+    dir: &Path,
+    entries: &[ViewEntry],
+    selected: usize,
+    countdown: Option<u32>,
+    width: u32,
+    height: u32,
+    motion: Option<MotionArgs>,
+    clock: Option<(u8, u8)>,
+    half: bool,
+) -> Result<Rendered, Vec<PreviewProblem>> {
     if !(1..=MAX_SIDE).contains(&width) || !(1..=MAX_SIDE).contains(&height) {
         return Err(whole(format!("preview size {width}x{height} must be 1 to {MAX_SIDE} pixels each way")));
     }
@@ -173,12 +231,18 @@ pub fn render(
     let (_, frame) = frame.as_ref().expect("frame was just made");
 
     let out = out.get_or_insert_with(|| Canvas::new(0, 0, Rgb(0, 0, 0)));
-    let view = MenuView { entries, selected, countdown, pose: None, clock: None };
+    let animator = motion.map(|m| Animator { shown_at: m.shown_at, selected, from: m.from, selected_at: m.selected_at, launched_at: m.launched_at });
+    let pose = animator.zip(motion).map(|(a, m)| a.pose(&theme, m.now));
+    let view = MenuView { entries, selected, countdown, pose: pose.as_ref(), clock };
     frame.render(&theme, assets, &view, out);
-    Ok(rgba(out))
+    let clip = theme.background.image.as_deref().is_some_and(|name| assets.clip(name).is_some());
+    let busy = animator.zip(motion).is_some_and(|(a, m)| a.busy(&theme, clip, entries.len(), m.now));
+    let rgba = if half && out.width >= 2 && out.height >= 2 { rgba_half(out) } else { rgba(out) };
+    Ok(Rendered { rgba, busy })
 }
 
-/// The preview frame as raw RGBA bytes, `width * height * 4`. `theme_dir` must be a folder the user
+/// The preview frame as raw RGBA bytes, `width * height * 4` (half each way when `half`), then one
+/// byte: 1 while the picture still changes on its own, else 0. `theme_dir` must be a folder the user
 /// picked or the app's working folder for the theme; without it the theme's files are looked up
 /// among the app's bundled files (the default font).
 #[tauri::command]
@@ -194,16 +258,22 @@ pub async fn render_preview(
     countdown: Option<u32>,
     width: u32,
     height: u32,
+    motion: Option<MotionArgs>,
+    clock: Option<(u8, u8)>,
+    half: Option<bool>,
 ) -> Result<Response, Vec<PreviewProblem>> {
     let dir = self::theme_dir(&app, &picked, theme_dir)?;
     // A new theme's working folder is in use while it is previewed: keep other copies of the app from clearing it.
     crate::files::keep_in_use(&app, &dir);
     let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
     let result = catch_unwind(AssertUnwindSafe(|| {
-        render(&mut cache, &theme_json, &dir, &entries, selected, countdown, width, height)
+        render_at(&mut cache, &theme_json, &dir, &entries, selected, countdown, width, height, motion, clock, half.unwrap_or(false))
     }));
     match result {
-        Ok(r) => r.map(Response::new),
+        Ok(r) => r.map(|mut r| {
+            r.rgba.push(r.busy as u8);
+            Response::new(r.rgba)
+        }),
         Err(_) => {
             // A decoder panicked on a broken file: forget whatever it left half-built.
             *cache = PreviewCache::default();
@@ -404,6 +474,78 @@ mod tests {
             render(&mut cache, &json, &dir, &four, i % 4, Some(5), 1600, 900).unwrap();
         }
         println!("1600x900: first {:?}, cached {:?} per render", first, t1.elapsed() / runs as u32);
+        // While playing: a live background and an entrance, at full and half size.
+        let mut v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        v["background"]["effect"] = serde_json::json!({ "kind": "starfield", "density": 100 });
+        v["animation"]["entrance"] = serde_json::json!({ "style": "rise", "duration_ms": 100000 });
+        let anim = v.to_string();
+        for half in [false, true] {
+            let t = std::time::Instant::now();
+            for i in 0..runs {
+                let m = MotionArgs { now: i as u64 * 33, ..MotionArgs::default() };
+                render_at(&mut cache, &anim, &dir, &four, 0, Some(5), 1600, 900, Some(m), None, half).unwrap();
+            }
+            println!("1600x900 playing, half {half}: {:?} per frame", t.elapsed() / runs as u32);
+        }
+    }
+
+    fn motion(now: u64, from: usize, selected_at: u64, launched_at: Option<u64>) -> Option<MotionArgs> {
+        Some(MotionArgs { now, shown_at: 0, selected_at, from, launched_at })
+    }
+
+    /// The animated preview draws what nova-render draws for the same pose, and says whether more
+    /// frames are needed.
+    #[test]
+    fn render_at_follows_the_animation() {
+        let dir = basic_dir();
+        let json = std::fs::read_to_string(dir.join("theme.json")).unwrap();
+        let mut v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        v["animation"] = serde_json::json!({ "entrance": { "style": "fade", "duration_ms": 200, "stagger_ms": 0 }, "highlight": { "duration_ms": 100 },
+                                             "exit": { "style": "fade", "duration_ms": 100 } });
+        let anim = v.to_string();
+        let four: Vec<ViewEntry> = ["A", "B", "C", "D"].map(|t| ViewEntry { title: t.into(), icon: None }).into();
+        let mut cache = PreviewCache::default();
+        let still = render(&mut cache, &anim, &dir, &four, 1, Some(5), 160, 90).unwrap();
+        let at = |cache: &mut PreviewCache, m| render_at(cache, &anim, &dir, &four, 1, Some(5), 160, 90, m, None, false).unwrap();
+        let start = at(&mut cache, motion(0, 1, 0, None));
+        assert!(start.busy && start.rgba != still);
+        let settled = at(&mut cache, motion(5000, 1, 0, None));
+        assert!(!settled.busy && settled.rgba == still);
+        // A selection change glides, then settles.
+        let gliding = at(&mut cache, motion(5050, 0, 5000, None));
+        assert!(gliding.busy && gliding.rgba != still);
+        assert!(!at(&mut cache, motion(5100, 0, 5000, None)).busy);
+        // Launch: busy until the exit is done, then black.
+        assert!(at(&mut cache, motion(6050, 1, 0, Some(6000))).busy);
+        let done = at(&mut cache, motion(6100, 1, 0, Some(6000)));
+        assert!(!done.busy && done.rgba.chunks(4).all(|p| p == [0, 0, 0, 255]));
+        // Without animations nothing is ever busy, and a pose draws the still screen.
+        let plain = render_at(&mut cache, &json, &dir, &four, 1, Some(5), 160, 90, motion(0, 3, 0, None), None, false).unwrap();
+        assert!(!plain.busy && plain.rgba == render(&mut cache, &json, &dir, &four, 1, Some(5), 160, 90).unwrap());
+        // A live background is always busy.
+        v["background"]["effect"] = serde_json::json!({ "kind": "snow" });
+        let snow = render_at(&mut cache, &v.to_string(), &dir, &four, 1, Some(5), 160, 90, motion(99_999, 1, 0, None), None, false).unwrap();
+        assert!(snow.busy);
+    }
+
+    #[test]
+    fn half_size_averages_blocks() {
+        let dir = basic_dir();
+        let json = std::fs::read_to_string(dir.join("theme.json")).unwrap();
+        let mut cache = PreviewCache::default();
+        let full = render_at(&mut cache, &json, &dir, &entries(), 0, None, 161, 91, motion(0, 0, 0, None), None, false).unwrap().rgba;
+        let half = render_at(&mut cache, &json, &dir, &entries(), 0, None, 161, 91, motion(0, 0, 0, None), None, true).unwrap().rgba;
+        assert_eq!((full.len(), half.len()), (161 * 91 * 4, 80 * 45 * 4));
+        let px = |x: usize, y: usize, c: usize| full[(y * 161 + x) * 4 + c] as u32;
+        for (x, y) in [(0, 0), (40, 20), (79, 44)] {
+            for c in 0..3 {
+                let want = (px(2 * x, 2 * y, c) + px(2 * x + 1, 2 * y, c) + px(2 * x, 2 * y + 1, c) + px(2 * x + 1, 2 * y + 1, c) + 2) / 4;
+                assert_eq!(half[(y * 80 + x) * 4 + c] as u32, want);
+            }
+        }
+        let mut c = Canvas::new(4, 2, Rgb(10, 20, 30));
+        c.pixels[1] = 0x00_0e_18_22;
+        assert_eq!(rgba_half(&c)[..4], [11, 21, 31, 255]);
     }
 
     #[test]

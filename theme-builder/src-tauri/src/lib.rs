@@ -1,3 +1,4 @@
+mod convert;
 mod files;
 mod preview;
 mod problems;

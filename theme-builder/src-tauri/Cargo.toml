@@ -27,6 +27,8 @@ fontdue = { version = "0.9", default-features = false, features = ["hashbrown"] 
 nova-render = { path = "../../bootloader/nova-render" }
 # Text decoding (UTF-8 with or without BOM, UTF-16 with BOM) exactly as the bootloader reads theme.json.
 nova-core = { path = "../../bootloader/nova-core" }
+gif = "0.14.2"
+png = "0.18.1"
 
 # https://tauri.app/concept/size/#cargo-configuration
 # No `panic = "abort"`: a panic inside a font or image decoder is caught and shown as a problem
