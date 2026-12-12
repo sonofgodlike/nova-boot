@@ -1,140 +1,103 @@
-# Bootloader
+# Nova Boot
 
-A custom UEFI bootloader (design and plan under `docs/superpowers/`). Cargo workspace:
+A UEFI bootloader written in Rust. It shows a menu and starts EFI programs and Linux kernels.
+If something fails to start, you get back to the menu.
 
-- `nova-core` - platform-free logic (config parser, menu state, kernel command line). Host-testable.
-- `nova-boot` - the bootloader itself (UEFI app). Reads `\EFI\nova-boot\boot.conf`
-  (UTF-8 or Notepad's UTF-16), shows a menu, starts EFI apps and Linux kernels (through the kernel's EFI stub,
-  initrds from the kernel's own volume); any failure returns to the menu. The menu is drawn with the theme in
-  `\EFI\nova-boot\theme\` (see "Themes") when there is one, else as text.
-- `nova-render` - the theme renderer (no_std), shared by nova-boot, `nova-render-cli` and the theme builder app,
-  so the app's preview and the boot screen have the same pixels.
-- `nova-render-cli` - renders a theme folder to a PPM image on the host (used by the golden VM tests).
-- `probe` - a read-only hardware probe to run on the real PC (see "Run the probe on your PC").
-- `fake-os` - a stand-in "OS" for the QEMU tests. It prints
-  `FAKE-OS STARTED: <load options>`, echoes keys it reads for 2 seconds
-  (`FAKE-OS KEY: scan 0x02` for Down, `FAKE-OS KEY: char 0x000d` for Enter),
-  then shuts the VM down. With `exit` in its load options it switches to its widest
-  text mode and returns to the app that started it instead.
+## Build
 
-## Building and host tests
+Run these in `bootloader\`:
 
 ```powershell
-cd bootloader
-cargo test                                            # host crates only (default-members)
-cargo build -p fake-os --target x86_64-unknown-uefi   # -> target\x86_64-unknown-uefi\debug\fake-os.efi
-cargo build -p nova-boot --target x86_64-unknown-uefi
-cargo build -p probe --target x86_64-unknown-uefi     # -> target\x86_64-unknown-uefi\debug\probe.efi
+cargo test                                                        # tests that run on the PC
+cargo build -p nova-boot --release --target x86_64-unknown-uefi   # the file to install
 ```
 
-UEFI crates are not default members, so they must be built with `-p` and `--target`.
+The result is `target\x86_64-unknown-uefi\release\nova-boot.efi`. Debug builds are slower to draw.
+Nova Boot is not signed, so Secure Boot must be off.
 
-**For real use build nova-boot with `--release`:**
+## Where files go
 
-```powershell
-cargo build -p nova-boot --release --target x86_64-unknown-uefi   # -> target\x86_64-unknown-uefi\release\nova-boot.efi
+On the EFI partition:
+
+```
+\EFI\nova-boot\nova-boot.efi     the bootloader
+\EFI\nova-boot\boot.conf         menu settings (optional)
+\EFI\nova-boot\theme\            theme folder (optional)
 ```
 
-The UEFI target has no SSE, so all floating-point maths (fonts, rounded corners) runs in software.
-Debug builds optimise the renderer and the dependencies anyway (see `Cargo.toml`), so they are usable
-for the VM tests, but only nova-boot's own code is left unoptimised there; the release build is the
-one to install.
+Add a boot entry for `\EFI\nova-boot\nova-boot.efi` in your firmware (or with a tool such as
+`efibootmgr`). Keep your old boot entry until you have seen Nova Boot work.
 
-## Themes
+`boot.conf` is plain text (UTF-8, or Notepad's "Unicode"):
 
-nova-boot draws its menu with a theme when `\EFI\nova-boot\theme\theme.json` exists on the
-drive it was started from. Put the whole theme folder there, as the theme builder exports it:
-`theme.json` and every image and font it names, so the file is
-`\EFI\nova-boot\theme\theme.json`. theme.json may be at most 1 MB, each image or font at most
-20 MB.
+```
+timeout = 5            # seconds; -1 waits forever, 0 starts the default at once
+default = CachyOS      # a title or a number (1 = first)
 
-If the theme cannot be used (theme.json missing pieces or invalid, too big, its menu font missing),
-nova-boot shows the text menu instead, with a line `Theme not used: <why>` above it. Smaller
-problems (a missing icon or background image) do not stop the theme; they and the boot.conf
-problems are written to the serial port only, because **notices are not shown while a theme is
-drawn**.
+[entry]
+title   = CachyOS
+kind    = linux
+kernel  = \EFI\nova-boot\kernels\vmlinuz-linux-cachyos
+initrd  = \EFI\nova-boot\kernels\initramfs-linux-cachyos.img
+options = root=UUID=xxxx rw quiet
+icon    = cachyos
 
-**Escape hatch:** to see the boot.conf notices, or when a theme looks wrong, press or hold any key
-(Shift works too) while the PC starts, until the menu appears. nova-boot then skips the theme and
-shows the text menu with the line `Theme skipped (key held at startup)` and every boot.conf notice.
-Nothing is changed; the next start uses the theme again.
-
-## QEMU tests
-
-Needs QEMU for Windows (`winget install --id SoftwareFreedomConservancy.QEMU`), which ships
-OVMF as `C:\Program Files\qemu\share\edk2-x86_64-code.fd`.
-
-`tests\run-qemu.ps1` boots OVMF from one or more folders, each a read-only FAT drive (the
-first is the boot volume and should hold `EFI\BOOT\BOOTX64.EFI`). It writes the serial
-console to `tests\out\<Name>.log` (git-ignored) and returns its text. Escape sequences
-from the firmware console are left in the log.
-
-```powershell
-$esp = "$env:TEMP\esp-fake-os"
-New-Item -ItemType Directory -Force "$esp\EFI\BOOT" | Out-Null
-Copy-Item target\x86_64-unknown-uefi\debug\fake-os.efi "$esp\EFI\BOOT\BOOTX64.EFI"
-
-.\tests\run-qemu.ps1 -Esp $esp                       # log contains "FAKE-OS STARTED"
-.\tests\run-qemu.ps1 -Esp $esp -Keys @("down","ret") -WaitFor "FAKE-OS STARTED" -Name keys
+[entry]
+title = Shell
+kind  = efi
+path  = \EFI\tools\shell.efi
 ```
 
-Parameters:
+An `initrd` file must be on the same partition as its kernel. Nova Boot adds these entries itself:
+`Windows Boot Manager` (if Windows is found), `Boot GRUB` (icon class `grub`, if CachyOS's loader
+is found), `Firmware settings` and `Reboot`. The last two never start from the countdown.
 
-- `-Esp <string[]>` - folders to attach, first one boots.
-- `-Keys <string[]>` - QEMU `sendkey` names, sent through the QEMU monitor (a local TCP
-  port) once the log contains `-WaitFor`, or straight after start if `-WaitFor` is empty.
-- `-TimeoutSec` (default 60) - QEMU is killed after this; the log then ends with
-  `[run-qemu] TIMEOUT after <n>s`. A guest that shuts down exits QEMU by itself.
-- `-Name` - log name; defaults to the first folder's name.
-- `-ExtraArgs <string[]>` - passed to QEMU unchanged (e.g. `@("-device","qemu-xhci","-device","usb-mouse")`).
+In the menu: Up, Down, Home, End choose, Enter starts, any key stops the countdown.
 
-If QEMU fails to start, the script throws with QEMU's error output
-(also kept in `tests\out\<Name>.qemu-stderr.txt`).
+## Theme folder
 
-`tests\vm-tests.ps1` builds nova-boot and fake-os, then runs every VM scenario (each in a
-fresh ESP folder under `tests\out\esp\`) and prints PASS/FAIL; it exits with 1 if any failed.
-`-Only name1,name2` runs some of them.
+Copy the whole folder the theme builder exports to `\EFI\nova-boot\theme\`, so that
+`\EFI\nova-boot\theme\theme.json` exists, with every image and font it names. Limits:
+`theme.json` 1 MB, each image or font 20 MB.
 
-## Run the probe on your PC
+If the theme cannot be used, you get the plain text menu with a line `Theme not used: <why>`.
+A missing icon or background does not stop the theme. While a theme is shown, problems are
+only written to the serial port, not the screen.
 
-`probe.efi` only reads. It prints the firmware vendor and revision, every graphics mode
-(marking the current one and whether `1600x900` is offered), how many Simple Pointer and
-Absolute Pointer handles exist, then shows live mouse movement and clicks for 15 seconds,
-then clears the screen, prints a short summary (including every graphics mode offered), waits for a key and restarts the PC. It
-writes no variables and no files, never changes the graphics mode, and opens the pointer and
-graphics protocols non-exclusively so firmware drivers stay connected.
+## Escape hatch: hold a key
 
-The monitor runs 1600x900 in Windows; the probe reports whether the firmware offers that mode.
+Hold or tap any key while the PC starts, until the menu appears. Nova Boot skips the theme and
+shows the text menu with `Theme skipped (key held at startup)` and any `boot.conf` problems.
+Press a key again to stop the countdown. Nothing is changed; the next start uses the theme again.
 
-1. Build it (release):
-   ```powershell
-   cd bootloader
-   cargo build -p probe --release --target x86_64-unknown-uefi
-   ```
-   The file is `bootloader\target\x86_64-unknown-uefi\release\probe.efi`.
-2. Take a USB stick of 32 GB or less (Windows only offers FAT32 for those) that holds nothing
-   you need. **Formatting erases everything on it.** Unplug all other USB drives first. In File
-   Explorer (This PC) check the drive letter AND the size of the stick, so you never format one
-   of the PC's own disks.
-3. Right-click the stick, Format, file system **FAT32** (not exFAT or NTFS), Start.
-4. On the stick create a folder `EFI`, and inside it a folder `BOOT`. Copy `probe.efi` into
-   `EFI\BOOT` and rename it to exactly `BOOTX64.EFI`, so the file is `E:\EFI\BOOT\BOOTX64.EFI`
-   (with your drive letter).
-5. Restart the PC and open the one-time boot menu: **F11**, **F12** or **F8** depending on the
-   board brand (or press **Del** for firmware setup and use its boot override). Pick the entry
-   named `UEFI: <your stick's name>`.
-6. During the 15 seconds, move the mouse and click. Then take a phone photo of the summary
-   screen ("Probe summary").
-7. Press a key; the PC restarts. Remove the stick.
+With `timeout = 0` the default entry starts before any key is read, so the escape hatch cannot
+stop it. Use `timeout = 1` or more if you want to be able to.
 
-If the screen hangs or goes blank: hold the power button until the PC turns off, remove the
-stick and start normally. Nothing on the PC was changed.
+## Try the hardware probe on your PC
 
-Secure Boot must be off: Nova Boot is not signed.
+`probe.efi` only reads: it shows the graphics modes and whether the mouse works, then restarts.
+Build it with `cargo build -p probe --release --target x86_64-unknown-uefi`.
 
-## Test assets
+1. Format a spare USB stick as FAT32 (this erases it; check the drive letter and size first).
+2. Copy `target\x86_64-unknown-uefi\release\probe.efi` to the stick as `EFI\BOOT\BOOTX64.EFI`.
+3. Restart, open the boot menu (often F8, F11 or F12) and pick the `UEFI:` entry for the stick.
+4. Move the mouse and click for 15 seconds, then photograph the "Probe summary" screen.
+5. Press a key to restart. If the screen hangs, hold the power button and remove the stick.
 
-`tests\assets\` (git-ignored) holds a real Linux kernel for the Linux scenarios in `vm-tests.ps1`:
-`vmlinuz-virt` and `initramfs-virt` from Alpine latest-stable netboot
-(`https://dl-cdn.alpinelinux.org/alpine/latest-stable/releases/x86_64/netboot/`),
-downloaded 2026-12-11. The kernel reports version `7.3.7-1-virt` (built on Alpine's `build-3-25` builder, so Alpine 3.25).
+## Code and VM tests
+
+| Folder | What it is |
+|---|---|
+| `nova-core` | config, menu and kernel command line logic |
+| `nova-boot` | the bootloader |
+| `nova-render` | theme renderer, also used by the theme builder |
+| `nova-render-cli` | draws a theme to a PPM image on the PC |
+| `probe` | the hardware probe |
+| `fake-os` | stand-in operating system for tests |
+
+`powershell -File tests\vm-tests.ps1` builds everything and boots it in QEMU
+(`winget install --id SoftwareFreedomConservancy.QEMU`). `-Only name1,name2` runs some scenarios.
+Logs are in `tests\out\`. `tests\run-qemu.ps1` boots a single folder; see its parameters.
+
+The Linux scenarios need `vmlinuz-virt` and `initramfs-virt` in `tests\assets\` (not in git), from
+<https://dl-cdn.alpinelinux.org/alpine/latest-stable/releases/x86_64/netboot/>.
