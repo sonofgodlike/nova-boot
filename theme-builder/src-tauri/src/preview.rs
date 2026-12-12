@@ -477,7 +477,7 @@ mod tests {
         // While playing: a live background and an entrance, at full and half size.
         let mut v: serde_json::Value = serde_json::from_str(&json).unwrap();
         v["background"]["effect"] = serde_json::json!({ "kind": "starfield", "density": 100 });
-        v["animation"]["entrance"] = serde_json::json!({ "style": "rise", "duration_ms": 100000 });
+        v["animation"]["entrance"] = serde_json::json!({ "style": "rise", "duration_ms": 10000 });
         let anim = v.to_string();
         for half in [false, true] {
             let t = std::time::Instant::now();
@@ -609,6 +609,42 @@ mod tests {
         assert_eq!(l["maxImageBytes"], MAX_IMAGE_BYTES);
         assert_eq!(l["maxFontBytes"], MAX_FONT_BYTES);
         assert_eq!(l.as_object().unwrap().len(), 8);
+    }
+
+    /// editor.ts `placeItems` (written by Vitest to placements.json) places menu items where
+    /// layout.rs does, so a click picks the entry drawn under it.
+    #[test]
+    fn placements_in_editor_ts_match_layout_rs() {
+        use nova_render::layout::{menu_items, rect_px};
+        let cases: Vec<serde_json::Value> = serde_json::from_str(&fixture("placements.json")).unwrap();
+        assert_eq!(cases.len(), 12);
+        for c in cases {
+            let t = nova_render::theme::parse_theme(&c["theme"].to_string()).unwrap();
+            let (w, h) = (c["size"][0].as_u64().unwrap() as u32, c["size"][1].as_u64().unwrap() as u32);
+            let m = rect_px(&t.menu.rect, w, h);
+            let p = t.menu.panel.as_ref().map_or(0, |p| p.padding as i32);
+            let area = nova_render::canvas::PxRect { x: m.x + p, y: m.y + p, w: m.w - 2 * p, h: m.h - 2 * p };
+            let (rects, first) = menu_items(&t.menu, area, c["count"].as_u64().unwrap() as usize, c["selected"].as_u64().unwrap() as usize);
+            let want: Vec<serde_json::Value> = rects.iter().map(|r| serde_json::json!({ "x": r.x, "y": r.y, "w": r.w, "h": r.h })).collect();
+            assert_eq!(c["placed"]["rects"], serde_json::Value::from(want), "{c}");
+            assert_eq!(c["placed"]["first"], first);
+        }
+    }
+
+    /// Every preset look in presets.ts (written by Vitest to presets.json) is a theme nova-render
+    /// accepts and draws with the bundled font.
+    #[test]
+    fn presets_from_presets_ts_are_valid() {
+        let themes: Vec<serde_json::Value> = serde_json::from_str(&fixture("presets.json")).unwrap();
+        assert!(themes.len() >= 5);
+        let resources = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources");
+        let mut cache = PreviewCache::default();
+        for t in themes {
+            let json = t.to_string();
+            nova_render::theme::parse_theme(&json).unwrap_or_else(|p| panic!("{p:?}"));
+            let m = Some(MotionArgs { now: 250, ..MotionArgs::default() });
+            render_at(&mut cache, &json, &resources, &entries(), 0, Some(5), 320, 180, m, Some((7, 5)), false).unwrap();
+        }
     }
 
     /// MOTION_LIMITS and EASINGS in model.ts are motion.rs' (written by Vitest to motion-limits.json).

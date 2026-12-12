@@ -2,6 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   defaultTextEl,
   editEntries,
+  entryAt,
+  moveSelection,
+  placeItems,
   elementBox,
   folderName,
   isDirty,
@@ -25,6 +28,7 @@ import {
   type TextMeasurer,
 } from "../src/editor";
 import { defaultEntries, defaultTheme, type Rect, type Theme, type ViewEntry } from "../src/model";
+import { expectFixture } from "./fixture";
 
 const len = (pct: number, px = 0) => ({ pct, px });
 const SIZE: Size = [1600, 900];
@@ -388,5 +392,57 @@ describe("problemLines", () => {
         { path: "", message: "theme.json is not valid JSON: the file ends too early" },
       ]),
     ).toEqual(["menu.highlight.opacity: must be a number from 0 to 100, not 500", "theme.json is not valid JSON: the file ends too early"]);
+  });
+});
+
+describe("menu items", () => {
+  const SIZE_PLACE: Size = [1600, 900];
+  /** Cases the Rust side checks against layout.rs (tests/fixtures/placements.json). */
+  function cases() {
+    const out: { theme: Theme; size: Size; count: number; selected: number; placed: ReturnType<typeof placeItems> }[] = [];
+    for (const layout of ["list", "row", "grid"] as const) {
+      for (const [count, selected] of [[4, 0], [14, 7], [14, 13], [3, 99]]) {
+        const theme = defaultTheme("bg.png");
+        theme.menu.layout = layout;
+        theme.menu.columns = 3;
+        theme.menu.item_height = layout === "list" ? 48 : 150;
+        theme.menu.spacing = 12;
+        if (count > 4) theme.menu.panel = { color: "#000000", opacity: 50, radius: 4, padding: 10 };
+        out.push({ theme, size: SIZE_PLACE, count, selected, placed: placeItems(theme, SIZE_PLACE, count, selected) });
+      }
+    }
+    return out;
+  }
+
+  it("places items as layout.rs does (checked by the Rust tests)", () => {
+    expectFixture("placements.json", JSON.stringify(cases(), null, 1) + "\n");
+  });
+
+  it("lists items from the top and scrolls to the selected one", () => {
+    const t = defaultTheme("bg.png");
+    // Menu 640x360 at (480, 315): 48 px items 8 apart, 6 fit (6 * 56 - 8 = 328).
+    const p = placeItems(t, SIZE_PLACE, 10, 8);
+    expect(p.rects.length).toBe(6);
+    expect(p.first).toBe(3);
+    expect(p.rects[0]).toEqual({ x: 480, y: 315, w: 640, h: 48 });
+    expect(entryAt(t, SIZE_PLACE, 10, 8, 500, 315 + 56 + 5)).toBe(4);
+    expect(entryAt(t, SIZE_PLACE, 10, 8, 500, 315 + 50)).toBeNull();
+    expect(entryAt(t, SIZE_PLACE, 10, 8, 10, 10)).toBeNull();
+    expect(placeItems(t, SIZE_PLACE, 0, 0).rects).toEqual([]);
+  });
+
+  it("moves the selection as the boot screen's arrow keys do", () => {
+    const t = defaultTheme("bg.png");
+    expect(moveSelection(t, SIZE_PLACE, 4, 0, "ArrowDown")).toBe(1);
+    expect(moveSelection(t, SIZE_PLACE, 4, 0, "ArrowUp")).toBe(0);
+    expect(moveSelection(t, SIZE_PLACE, 4, 3, "ArrowRight")).toBe(3);
+    t.menu.layout = "grid";
+    t.menu.columns = 3;
+    t.menu.item_height = 100;
+    expect(moveSelection(t, SIZE_PLACE, 8, 1, "ArrowDown")).toBe(4);
+    expect(moveSelection(t, SIZE_PLACE, 8, 4, "ArrowUp")).toBe(1);
+    expect(moveSelection(t, SIZE_PLACE, 8, 6, "ArrowDown")).toBe(6);
+    expect(moveSelection(t, SIZE_PLACE, 8, 4, "ArrowLeft")).toBe(3);
+    expect(moveSelection(t, SIZE_PLACE, 0, 0, "ArrowDown")).toBe(0);
   });
 });
