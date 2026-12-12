@@ -362,6 +362,10 @@ mod tests {
     /// into the frame and the corner maths changed.
     const HEAVY_1280X800_CHECKSUM: u64 = 0x3b88_f1fa_ef88_38be;
 
+    /// [`heavy_live_frames_checksums`], taken before the per-frame panel was made cheap.
+    const HEAVY_LIVE_CHECKSUMS: [u64; 6] =
+        [0xdf25_7fca_6288_0148, 0x8b73_d83c_b35a_9a58, 0x7ce5_151a_a53d_5f4d, 0x03c5_33a1_f463_094a, 0xf4d7_a828_d618_2392, 0x4b25_053c_bb54_022c];
+
     fn theme_dir() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../tests/themes/basic")
     }
@@ -1036,6 +1040,57 @@ mod tests {
         };
         let still = draw_at(&themed(false), &a, 320, 180, &e, 1, None, None);
         assert!(draw_at(&themed(true), &a, 320, 180, &e, 1, pose(1234, 1, 0, None), None).pixels == still.pixels);
+    }
+
+    /// The heavy VM scenarios' theme (menu over 80 % x 85 % of the screen, panel radius 300, the
+    /// starfield theme's entrance and breathe) with `effect` as the live background.
+    fn heavy_live(effect: &str) -> Theme {
+        theme_with(|v| {
+            v["menu"]["rect"] = serde_json::json!({ "x": {"pct": 10.0, "px": 0}, "y": {"pct": 10.0, "px": 0},
+                                                    "w": {"pct": 80.0, "px": 0}, "h": {"pct": 85.0, "px": 0} });
+            v["menu"]["panel"]["radius"] = 300.into();
+            v["background"]["effect"] = serde_json::json!({ "kind": effect, "speed": 100, "density": 60 });
+            v["animation"] = serde_json::json!({
+                "entrance": { "style": "fade", "duration_ms": 400 },
+                "idle": { "style": "breathe", "period_ms": 2000, "amount": 30 },
+            });
+        })
+    }
+
+    /// Frames drawn every frame over a live background (panel, fades) keep their exact pixels.
+    #[test]
+    fn heavy_live_frames_checksums() {
+        let (_, a) = basic();
+        let e = app_entries();
+        let mut sums = Vec::new();
+        for effect in ["starfield", "matrix"] {
+            let t = heavy_live(effect);
+            for p in [pose(120, 0, 120, None), pose(5_000, 0, 5_000, None), pose(9_000, 2, 30, Some(100))] {
+                sums.push(checksum(&draw_at(&t, &a, 1280, 800, &e, 1, p, Some((7, 5)))));
+            }
+        }
+        assert_eq!(sums, HEAVY_LIVE_CHECKSUMS, "{sums:#018x?}");
+    }
+
+    /// Render time of the heavy live themes at 1280x800, as the VM's heavy scenarios draw them:
+    /// `cargo test --release -p nova-render heavy_live_timings -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn heavy_live_timings() {
+        let (_, a) = basic();
+        let e = app_entries();
+        for effect in ["starfield", "matrix", "gradient", "snow"] {
+            let t = heavy_live(effect);
+            let frame = Frame::new(&t, &a, 1280, 800);
+            let mut out = Canvas::new(0, 0, Rgb(0, 0, 0));
+            let frames = 60;
+            let start = std::time::Instant::now();
+            for i in 0..frames {
+                let p = Pose { time_ms: 10_000 + i * 33, from: 1, since_select_ms: 10_000, exit_ms: None };
+                frame.render(&t, &a, &MenuView { entries: &e, selected: 1, countdown: Some(5), pose: Some(&p), clock: Some((7, 5)) }, &mut out);
+            }
+            println!("heavy {effect}: {:.2} ms per frame", start.elapsed().as_secs_f64() * 1000.0 / frames as f64);
+        }
     }
 
     #[test]
