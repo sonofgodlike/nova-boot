@@ -168,11 +168,11 @@ fn play_exit(s: &mut Screen, menu: &Menu, clock: clock::Clock) {
     loop {
         let now = clock.now_ms();
         if console::poll_key().is_some() {
-            themed::serial_log(&format!("nova-boot: exit animation skipped after {} ms", now - start));
+            themed::serial_log(&format!("nova-boot: exit animation skipped after {} ms", now.saturating_sub(start)));
             return;
         }
         if s.exit_done(now) {
-            themed::serial_log(&format!("nova-boot: exit animation played: {frames} frames in {} ms", now - start));
+            themed::serial_log(&format!("nova-boot: exit animation played: {frames} frames in {} ms", now.saturating_sub(start)));
             return;
         }
         if s.tick(menu, now, true, false).is_none() {

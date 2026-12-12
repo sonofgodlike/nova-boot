@@ -242,11 +242,58 @@ pub const MAX_CLIP_BYTES: usize = 192 * 1024 * 1024;
 /// The most frames kept of an animated image; past it frames are dropped evenly.
 pub const MAX_CLIP_FRAMES: usize = 1024;
 
+/// The most pixels of animation frames decoded (each frame counts its own region): past it the
+/// rest of the animation is left out. Every frame must be decoded, also the dropped ones, and
+/// a 20 MB file of large, highly compressed frames could otherwise keep the PC decoding for
+/// minutes at every boot. 256 Mi pixels is about 30 frames at 3840x2160 or 128 at 1920x1080.
+pub const MAX_CLIP_DECODE_PIXELS: u64 = 256 * 1024 * 1024;
+/// Memory left free after the frames, for what the boot screen allocates afterwards and cannot
+/// do without (the scaled background, the frame being drawn and the one on screen, a copy
+/// buffer: up to 33 MB each at 3840x2160, and glyphs): running out there stops the PC.
+pub const CLIP_HEADROOM_BYTES: usize = 160 * 1024 * 1024;
+/// Frame-sized buffers in use while decoding (the canvas, a saved region, the decoder's output,
+/// 16-bit samples and its inflated data), also left free.
+pub const CLIP_WORK_FRAMES: usize = 8;
+/// The pieces memory is probed in, at least.
+const PROBE_PIECE: usize = 4 * 1024 * 1024;
+
+/// What an animated image may take.
+#[derive(Debug, Clone, Copy)]
+struct ClipLimits {
+    /// Decoded frames kept.
+    bytes: usize,
+    /// Pixels decoded.
+    pixels: u64,
+}
+
 /// The frames of an animated PNG composited over `bg`, or `None` when `bytes` is not an APNG with
-/// at least two frames, is damaged, or not even two frames fit in [`MAX_CLIP_BYTES`] (then the
-/// still image is shown). Delays of 0 show 100 ms, shorter than 20 ms show 20 ms.
+/// at least two frames, is damaged, or not even two frames fit in [`MAX_CLIP_BYTES`] and the
+/// memory free (keeping [`CLIP_HEADROOM_BYTES`] spare): then the still image is shown. Frames past
+/// [`MAX_CLIP_DECODE_PIXELS`] are left out. Delays of 0 show 100 ms, shorter than 20 ms show 20 ms.
 pub fn decode_clip(bytes: &[u8], bg: Rgb) -> Option<Clip> {
-    decode_clip_capped(bytes, bg, MAX_CLIP_BYTES)
+    decode_clip_limited(bytes, bg, ClipLimits { bytes: MAX_CLIP_BYTES, pixels: MAX_CLIP_DECODE_PIXELS }, &mut free_bytes)
+}
+
+/// How many of `total` bytes can be allocated at once in pieces of `piece` bytes (all of them,
+/// or fewer when the memory runs out). Everything is given back before returning; nothing is
+/// written, so it is quick.
+fn free_bytes(total: usize, piece: usize) -> usize {
+    let piece = piece.max(1);
+    let mut held: Vec<Vec<u8>> = Vec::new();
+    if held.try_reserve_exact(total.div_ceil(piece)).is_err() {
+        return 0;
+    }
+    let mut got = 0;
+    while got < total {
+        let n = piece.min(total - got);
+        let mut v: Vec<u8> = Vec::new();
+        if v.try_reserve_exact(n).is_err() {
+            break;
+        }
+        held.push(v);
+        got += n;
+    }
+    got
 }
 
 /// One APNG frame region, checked to lie inside the image.
@@ -267,9 +314,14 @@ fn region(w: usize, h: usize, x: usize, y: usize, iw: usize, ih: usize) -> Optio
 /// (an `fcTL` followed straight away by `IDAT` or `fdAT`, as the decoder counts them). `None`
 /// unless it has an `acTL`, a size within the limits, no interlacing (frames smaller than the
 /// image are placed wrongly by the decoder then) and every `fcTL` inside the image.
-fn scan_apng(bytes: &[u8]) -> Option<(usize, usize, usize)> {
+///
+/// Only the frames within `pixels` (each counting its own region) are counted.
+fn scan_apng(bytes: &[u8], pixels: u64) -> Option<(usize, usize, usize)> {
     let be32 = |at: usize| -> Option<usize> { Some(u32::from_be_bytes(bytes.get(at..at + 4)?.try_into().ok()?) as usize) };
     let (mut at, mut size, mut animated, mut frames, mut after_fctl) = (8, None, false, 0usize, false);
+    // Pixels of the frames counted so far, the region of the last fcTL, and whether a frame
+    // went past `pixels` (no later one is counted then).
+    let (mut used, mut area, mut over) = (0u64, 0u64, false);
     while at + 8 <= bytes.len() {
         let len = be32(at)?;
         let kind = bytes.get(at + 4..at + 8)?;
@@ -289,9 +341,17 @@ fn scan_apng(bytes: &[u8]) -> Option<(usize, usize, usize)> {
                 if len != 26 {
                     return None;
                 }
-                region(f(4)?, f(8)?, f(12)?, f(16)?, iw, ih)?;
+                let r = region(f(4)?, f(8)?, f(12)?, f(16)?, iw, ih)?;
+                area = (r.w * r.h) as u64;
             }
-            b"IDAT" | b"fdAT" if after_fctl => frames += 1,
+            b"IDAT" | b"fdAT" if after_fctl && !over => {
+                if used + area > pixels {
+                    over = true;
+                } else {
+                    used += area;
+                    frames += 1;
+                }
+            }
             b"IEND" => break,
             _ => {}
         }
@@ -319,14 +379,22 @@ fn zeroed<T: Clone + Default>(n: usize) -> Option<Vec<T>> {
     Some(v)
 }
 
-/// [`decode_clip`] keeping at most `cap` bytes of frames.
-fn decode_clip_capped(bytes: &[u8], bg: Rgb, cap: usize) -> Option<Clip> {
+/// [`decode_clip`] within `limits`, keeping as many frames as `free(want, piece)` (bytes that can
+/// be allocated of `want`, in pieces of `piece`) says fit, with memory to spare.
+fn decode_clip_limited(bytes: &[u8], bg: Rgb, limits: ClipLimits, free: &mut dyn FnMut(usize, usize) -> usize) -> Option<Clip> {
     if bytes.len() > MAX_IMAGE_BYTES || !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         return None;
     }
-    let (w, h, count) = scan_apng(bytes)?;
+    let (w, h, count) = scan_apng(bytes, limits.pixels)?;
     let frame_bytes = w * h * 4;
-    let keep = count.min(cap / frame_bytes).min(MAX_CLIP_FRAMES);
+    let keep = count.min(limits.bytes / frame_bytes).min(MAX_CLIP_FRAMES);
+    if keep < 2 {
+        return None;
+    }
+    // Fewer frames when the memory is not there; the rest of the boot screen must still fit.
+    let spare = CLIP_HEADROOM_BYTES + CLIP_WORK_FRAMES * frame_bytes;
+    let room = free(spare + keep * frame_bytes, frame_bytes.max(PROBE_PIECE));
+    let keep = keep.min(room.saturating_sub(spare) / frame_bytes);
     if keep < 2 {
         return None;
     }
@@ -945,20 +1013,70 @@ mod tests {
         assert!(decode_image(&one).is_ok());
     }
 
+    /// No more than `cap` bytes of frames, memory to spare.
+    fn capped(png: &[u8], cap: usize) -> Option<Clip> {
+        decode_clip_limited(png, BGC, ClipLimits { bytes: cap, pixels: u64::MAX }, &mut |want, _| want)
+    }
+
+    /// Memory for frames, the work while decoding and what the boot screen needs after it: a
+    /// small machine keeps fewer frames, or the still image, never runs out.
+    #[test]
+    fn apng_frames_fit_the_memory_left() {
+        let frames: Vec<Fr> = (0..4u8).map(|i| fr(2, 2, 0, 0, 100 * (i as u16 + 1), 0, 0, [i, 0, 0, 255].repeat(4))).collect();
+        let png = make_apng(2, 2, 6, None, &frames);
+        let frame = |i: u32| vec![i << 16; 4];
+        let limits = ClipLimits { bytes: MAX_CLIP_BYTES, pixels: u64::MAX };
+        let needed = |frames: usize| CLIP_HEADROOM_BYTES + (CLIP_WORK_FRAMES + frames) * 16;
+        let with_free = |free: usize| decode_clip_limited(&png, BGC, limits, &mut |want, _| want.min(free));
+        assert_eq!(with_free(needed(4)).unwrap().frames.len(), 4);
+        let three = with_free(needed(3) + 15).unwrap();
+        assert_eq!((three.frames, three.delays_ms), (vec![frame(0), frame(2), frame(3)], vec![300, 300, 400]));
+        assert!(with_free(needed(2) - 1).is_none(), "not even two frames: the still image");
+        assert!(with_free(0).is_none());
+        // The probe is asked in pieces no smaller than a frame.
+        let mut pieces = Vec::new();
+        decode_clip_limited(&png, BGC, limits, &mut |want, piece| {
+            pieces.push(piece);
+            want
+        });
+        assert!(!pieces.is_empty() && pieces.iter().all(|&p| p >= 16));
+        // The real probe finds a little memory free and gives it back.
+        assert_eq!(free_bytes(3 << 20, 1 << 20), 3 << 20);
+        assert_eq!(free_bytes(0, 16), 0);
+    }
+
+    /// Decoding stops after a set number of pixels, so a small file of many large, highly
+    /// compressed frames cannot keep the PC decoding for minutes at every boot.
+    #[test]
+    fn apng_decoding_work_is_bounded() {
+        let frames: Vec<Fr> = (0..4u8).map(|i| fr(2, 2, 0, 0, 100 * (i as u16 + 1), 0, 0, [i, 0, 0, 255].repeat(4))).collect();
+        let png = make_apng(2, 2, 6, None, &frames);
+        let with_pixels = |pixels: u64| decode_clip_limited(&png, BGC, ClipLimits { bytes: MAX_CLIP_BYTES, pixels }, &mut |want, _| want);
+        // 4 pixels a frame: the first three frames, the loop shorter.
+        let three = with_pixels(12).unwrap();
+        assert_eq!((three.frames.len(), three.delays_ms), (3, vec![100, 200, 300]));
+        assert_eq!(with_pixels(16).unwrap().frames.len(), 4);
+        assert!(with_pixels(7).is_none(), "one frame is the still image");
+        // Small frames count by their own size.
+        let small = make_apng(2, 2, 6, None, &[fr(2, 2, 0, 0, 100, 0, 0, vec![7; 16]), fr(1, 1, 1, 1, 100, 0, 0, vec![9; 4]), fr(1, 1, 0, 0, 100, 0, 0, vec![9; 4])]);
+        let clip = decode_clip_limited(&small, BGC, ClipLimits { bytes: MAX_CLIP_BYTES, pixels: 6 }, &mut |want, _| want).unwrap();
+        assert_eq!(clip.frames.len(), 3);
+    }
+
     #[test]
     fn apng_frames_dropped_evenly_past_the_cap() {
         let frames: Vec<Fr> = (0..4u8).map(|i| fr(2, 2, 0, 0, 100 * (i as u16 + 1), 0, 0, [i, 0, 0, 255].repeat(4))).collect();
         let png = make_apng(2, 2, 6, None, &frames);
         let frame = |i: u32| vec![i << 16; 4];
-        let all = decode_clip_capped(&png, BGC, 64).unwrap();
+        let all = capped(&png, 64).unwrap();
         assert_eq!((all.frames.len(), all.delays_ms), (4, vec![100, 200, 300, 400]));
         // 16 bytes a frame: room for two, then three.
-        let two = decode_clip_capped(&png, BGC, 47).unwrap();
+        let two = capped(&png, 47).unwrap();
         assert_eq!((two.frames, two.delays_ms), (vec![frame(0), frame(2)], vec![300, 700]));
-        let three = decode_clip_capped(&png, BGC, 48).unwrap();
+        let three = capped(&png, 48).unwrap();
         assert_eq!((three.frames, three.delays_ms), (vec![frame(0), frame(2), frame(3)], vec![300, 300, 400]));
         // Fewer than two: the still image.
-        assert!(decode_clip_capped(&png, BGC, 31).is_none());
+        assert!(capped(&png, 31).is_none());
     }
 
     #[test]

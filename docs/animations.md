@@ -13,5 +13,10 @@ Asked for on 2026-12-12: smooth, Apple-like animations, live backgrounds, and ev
 - The bootloader targets 30 frames a second, times by the CPU time-stamp counter (not frame count),
   composes in RAM and copies only rows that changed. Keys interrupt any animation.
 - Animated image frames are capped at 192 MB decoded; past that, frames are dropped evenly
-  (delays add up), and if it still cannot fit the first frame is shown still.
+  (delays add up), and if it still cannot fit the first frame is shown still. Fewer frames are kept
+  when the PC's free memory cannot hold them with 160 MB to spare for the rest of the boot screen;
+  decoding stops after 256 Mi pixels of frames (the rest of the animation is left out), so a small,
+  highly compressed file cannot make every boot slow.
+- Left/Right move by one entry in every layout; in a grid Up/Down move by one row of the columns
+  actually laid out (fewer than `menu.columns` in a narrow menu). The text menu moves by one.
 - Mouse support is not part of this.

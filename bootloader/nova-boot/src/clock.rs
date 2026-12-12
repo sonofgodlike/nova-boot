@@ -34,7 +34,12 @@ impl Clock {
             boot::stall(Duration::from_millis(CALIBRATION_MS));
             best = best.min(rdtsc().wrapping_sub(start));
         }
-        Clock { start: rdtsc(), ticks_per_ms: best / CALIBRATION_MS }
+        // A counter between 1 MHz and 100 GHz; anything else (a counter that stands still or
+        // jumped, a stall that did not wait) would make the countdown race or never end: then
+        // the clock only advances by what was waited, as before the counter was used.
+        let tpm = best / CALIBRATION_MS;
+        let ticks_per_ms = if (1_000..=100_000_000).contains(&tpm) { tpm } else { 0 };
+        Clock { start: rdtsc(), ticks_per_ms }
     }
 
     pub fn now_us(&self) -> u64 {

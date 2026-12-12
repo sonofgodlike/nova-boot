@@ -139,7 +139,7 @@ impl Screen {
         // so the reported frame times are what every frame costs.
         let view = MenuView { entries: &entries, selected: 0, countdown: None, pose: None, clock: None };
         frame.render(&theme, &assets, &view, &mut out);
-        let prepare_us = clock.now_us() - start;
+        let prepare_us = clock.now_us().saturating_sub(start);
         let clip = theme.background.image.as_deref().is_some_and(|name| assets.clip(name).is_some());
         let now = clock.now_ms();
         Screen {
@@ -249,8 +249,8 @@ impl Screen {
                 "nova-boot: drew theme {w}x{h} selected {} (prepared in {} ms; render {} ms, copy {} ms)",
                 menu.selected,
                 self.prepare_us / 1000,
-                (rendered - started) / 1000,
-                (copied - rendered) / 1000,
+                rendered.saturating_sub(started) / 1000,
+                copied.saturating_sub(rendered) / 1000,
             ));
             self.reported = true;
         }
@@ -260,14 +260,14 @@ impl Screen {
             }
             let s = &mut self.stats;
             s.frames += 1;
-            s.render_us += rendered - started;
-            s.copy_us += copied - rendered;
+            s.render_us += rendered.saturating_sub(started);
+            s.copy_us += copied.saturating_sub(rendered);
             if now.saturating_sub(s.since_ms) >= STATS_EVERY_MS {
                 let avg = |us: u64| ms_tenths(us / s.frames);
                 serial_log(&format!(
                     "nova-boot: animating: {} frames in {} ms, average {} ms per frame (render {} ms, copy {} ms)",
                     s.frames,
-                    now - s.since_ms,
+                    now.saturating_sub(s.since_ms),
                     avg(s.render_us + s.copy_us),
                     avg(s.render_us),
                     avg(s.copy_us),
