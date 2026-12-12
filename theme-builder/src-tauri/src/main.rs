@@ -2,5 +2,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    bootloader_theme_builder_lib::run()
+    nova_boot_theme_builder_lib::run()
 }

@@ -155,38 +155,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "nova-core"
-version = "0.1.0"
-
-[[package]]
-name = "nova-render"
-version = "0.1.0"
-dependencies = [
- "fontdue",
- "serde",
- "serde_json",
- "serde_path_to_error",
- "zune-core",
- "zune-jpeg",
- "zune-png",
-]
-
-[[package]]
-name = "nova-boot-theme-builder"
-version = "0.1.0"
-dependencies = [
- "nova-core",
- "nova-render",
- "fontdue",
- "serde",
- "serde_json",
- "serde_path_to_error",
- "tauri",
- "tauri-build",
- "tauri-plugin-dialog",
-]
-
-[[package]]
 name = "brotli"
 version = "9.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1972,6 +1940,38 @@ name = "new_debug_unreachable"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
+
+[[package]]
+name = "nova-boot-theme-builder"
+version = "0.1.0"
+dependencies = [
+ "fontdue",
+ "nova-core",
+ "nova-render",
+ "serde",
+ "serde_json",
+ "serde_path_to_error",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-dialog",
+]
+
+[[package]]
+name = "nova-core"
+version = "0.1.0"
+
+[[package]]
+name = "nova-render"
+version = "0.1.0"
+dependencies = [
+ "fontdue",
+ "serde",
+ "serde_json",
+ "serde_path_to_error",
+ "zune-core",
+ "zune-jpeg",
+ "zune-png",
+]
 
 [[package]]
 name = "num-conv"
