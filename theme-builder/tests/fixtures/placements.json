@@ -1,0 +1,1868 @@
+[
+ {
+  "theme": {
+   "version": 1,
+   "background": {
+    "image": "bg.png",
+    "fit": "fill",
+    "color": "#000000",
+    "dim": 0,
+    "effect": null
+   },
+   "fonts": [
+    {
+     "file": "DejaVuSans.ttf",
+     "family": "DejaVu Sans"
+    }
+   ],
+   "menu": {
+    "rect": {
+     "x": {
+      "pct": 30,
+      "px": 0
+     },
+     "y": {
+      "pct": 35,
+      "px": 0
+     },
+     "w": {
+      "pct": 40,
+      "px": 0
+     },
+     "h": {
+      "pct": 40,
+      "px": 0
+     }
+    },
+    "layout": "list",
+    "item_height": 48,
+    "spacing": 12,
+    "font": "DejaVu Sans",
+    "size": 24,
+    "color": "#ffffff",
+    "selected_color": "#000000",
+    "highlight": {
+     "color": "#ffffff",
+     "opacity": 100,
+     "radius": 8,
+     "padding": 8
+    },
+    "panel": null,
+    "icon_size": 32,
+    "show_icons": true,
+    "highlight_style": "fill",
+    "columns": 3
+   },
+   "title": {
+    "text": "Choose a system",
+    "x": {
+     "pct": 50,
+     "px": 0
+    },
+    "y": {
+     "pct": 20,
+     "px": 0
+    },
+    "font": "DejaVu Sans",
+    "size": 36,
+    "color": "#ffffff",
+    "align": "center"
+   },
+   "countdown": {
+    "text": "Starting in %d s",
+    "x": {
+     "pct": 50,
+     "px": 0
+    },
+    "y": {
+     "pct": 80,
+     "px": 0
+    },
+    "font": "DejaVu Sans",
+    "size": 20,
+    "color": "#ffffff",
+    "align": "center"
+   },
+   "hint": null,
+   "icons": {},
+   "animation": {
+    "speed": 100,
+    "entrance": {
+     "style": "none",
+     "duration_ms": 320,
+     "stagger_ms": 45,
+     "distance": 24,
+     "easing": "ease-out-cubic"
+    },
+    "highlight": {
+     "duration_ms": 0,
+     "easing": "ease-out-cubic"
+    },
+    "selected": {
+     "icon_scale": 100,
+     "duration_ms": 160,
+     "easing": "ease-out-cubic"
+    },
+    "idle": {
+     "style": "none",
+     "period_ms": 2400,
+     "amount": 25
+    },
+    "exit": {
+     "style": "none",
+     "duration_ms": 350,
+     "easing": "ease-in-cubic"
+    }
+   }
+  },
+  "size": [
+   1600,
+   900
+  ],
+  "count": 4,
+  "selected": 0,
+  "placed": {
+   "rects": [
+    {
+     "x": 480,
+     "y": 315,
+     "w": 640,
+     "h": 48
+    },
+    {
+     "x": 480,
+     "y": 375,
+     "w": 640,
+     "h": 48
+    },
+    {
+     "x": 480,
+     "y": 435,
+     "w": 640,
+     "h": 48
+    },
+    {
+     "x": 480,
+     "y": 495,
+     "w": 640,
+     "h": 48
+    }
+   ],
+   "first": 0,
+   "cols": 1
+  }
+ },
+ {
+  "theme": {
+   "version": 1,
+   "background": {
+    "image": "bg.png",
+    "fit": "fill",
+    "color": "#000000",
+    "dim": 0,
+    "effect": null
+   },
+   "fonts": [
+    {
+     "file": "DejaVuSans.ttf",
+     "family": "DejaVu Sans"
+    }
+   ],
+   "menu": {
+    "rect": {
+     "x": {
+      "pct": 30,
+      "px": 0
+     },
+     "y": {
+      "pct": 35,
+      "px": 0
+     },
+     "w": {
+      "pct": 40,
+      "px": 0
+     },
+     "h": {
+      "pct": 40,
+      "px": 0
+     }
+    },
+    "layout": "list",
+    "item_height": 48,
+    "spacing": 12,
+    "font": "DejaVu Sans",
+    "size": 24,
+    "color": "#ffffff",
+    "selected_color": "#000000",
+    "highlight": {
+     "color": "#ffffff",
+     "opacity": 100,
+     "radius": 8,
+     "padding": 8
+    },
+    "panel": {
+     "color": "#000000",
+     "opacity": 50,
+     "radius": 4,
+     "padding": 10
+    },
+    "icon_size": 32,
+    "show_icons": true,
+    "highlight_style": "fill",
+    "columns": 3
+   },
+   "title": {
+    "text": "Choose a system",
+    "x": {
+     "pct": 50,
+     "px": 0
+    },
+    "y": {
+     "pct": 20,
+     "px": 0
+    },
+    "font": "DejaVu Sans",
+    "size": 36,
+    "color": "#ffffff",
+    "align": "center"
+   },
+   "countdown": {
+    "text": "Starting in %d s",
+    "x": {
+     "pct": 50,
+     "px": 0
+    },
+    "y": {
+     "pct": 80,
+     "px": 0
+    },
+    "font": "DejaVu Sans",
+    "size": 20,
+    "color": "#ffffff",
+    "align": "center"
+   },
+   "hint": null,
+   "icons": {},
+   "animation": {
+    "speed": 100,
+    "entrance": {
+     "style": "none",
+     "duration_ms": 320,
+     "stagger_ms": 45,
+     "distance": 24,
+     "easing": "ease-out-cubic"
+    },
+    "highlight": {
+     "duration_ms": 0,
+     "easing": "ease-out-cubic"
+    },
+    "selected": {
+     "icon_scale": 100,
+     "duration_ms": 160,
+     "easing": "ease-out-cubic"
+    },
+    "idle": {
+     "style": "none",
+     "period_ms": 2400,
+     "amount": 25
+    },
+    "exit": {
+     "style": "none",
+     "duration_ms": 350,
+     "easing": "ease-in-cubic"
+    }
+   }
+  },
+  "size": [
+   1600,
+   900
+  ],
+  "count": 14,
+  "selected": 7,
+  "placed": {
+   "rects": [
+    {
+     "x": 490,
+     "y": 325,
+     "w": 620,
+     "h": 48
+    },
+    {
+     "x": 490,
+     "y": 385,
+     "w": 620,
+     "h": 48
+    },
+    {
+     "x": 490,
+     "y": 445,
+     "w": 620,
+     "h": 48
+    },
+    {
+     "x": 490,
+     "y": 505,
+     "w": 620,
+     "h": 48
+    },
+    {
+     "x": 490,
+     "y": 565,
+     "w": 620,
+     "h": 48
+    }
+   ],
+   "first": 3,
+   "cols": 1
+  }
+ },
+ {
+  "theme": {
+   "version": 1,
+   "background": {
+    "image": "bg.png",
+    "fit": "fill",
+    "color": "#000000",
+    "dim": 0,
+    "effect": null
+   },
+   "fonts": [
+    {
+     "file": "DejaVuSans.ttf",
+     "family": "DejaVu Sans"
+    }
+   ],
+   "menu": {
+    "rect": {
+     "x": {
+      "pct": 30,
+      "px": 0
+     },
+     "y": {
+      "pct": 35,
+      "px": 0
+     },
+     "w": {
+      "pct": 40,
+      "px": 0
+     },
+     "h": {
+      "pct": 40,
+      "px": 0
+     }
+    },
+    "layout": "list",
+    "item_height": 48,
+    "spacing": 12,
+    "font": "DejaVu Sans",
+    "size": 24,
+    "color": "#ffffff",
+    "selected_color": "#000000",
+    "highlight": {
+     "color": "#ffffff",
+     "opacity": 100,
+     "radius": 8,
+     "padding": 8
+    },
+    "panel": {
+     "color": "#000000",
+     "opacity": 50,
+     "radius": 4,
+     "padding": 10
+    },
+    "icon_size": 32,
+    "show_icons": true,
+    "highlight_style": "fill",
+    "columns": 3
+   },
+   "title": {
+    "text": "Choose a system",
+    "x": {
+     "pct": 50,
+     "px": 0
+    },
+    "y": {
+     "pct": 20,
+     "px": 0
+    },
+    "font": "DejaVu Sans",
+    "size": 36,
+    "color": "#ffffff",
+    "align": "center"
+   },
+   "countdown": {
+    "text": "Starting in %d s",
+    "x": {
+     "pct": 50,
+     "px": 0
+    },
+    "y": {
+     "pct": 80,
+     "px": 0
+    },
+    "font": "DejaVu Sans",
+    "size": 20,
+    "color": "#ffffff",
+    "align": "center"
+   },
+   "hint": null,
+   "icons": {},
+   "animation": {
+    "speed": 100,
+    "entrance": {
+     "style": "none",
+     "duration_ms": 320,
+     "stagger_ms": 45,
+     "distance": 24,
+     "easing": "ease-out-cubic"
+    },
+    "highlight": {
+     "duration_ms": 0,
+     "easing": "ease-out-cubic"
+    },
+    "selected": {
+     "icon_scale": 100,
+     "duration_ms": 160,
+     "easing": "ease-out-cubic"
+    },
+    "idle": {
+     "style": "none",
+     "period_ms": 2400,
+     "amount": 25
+    },
+    "exit": {
+     "style": "none",
+     "duration_ms": 350,
+     "easing": "ease-in-cubic"
+    }
+   }
+  },
+  "size": [
+   1600,
+   900
+  ],
+  "count": 14,
+  "selected": 13,
+  "placed": {
+   "rects": [
+    {
+     "x": 490,
+     "y": 325,
+     "w": 620,
+     "h": 48
+    },
+    {
+     "x": 490,
+     "y": 385,
+     "w": 620,
+     "h": 48
+    },
+    {
+     "x": 490,
+     "y": 445,
+     "w": 620,
+     "h": 48
+    },
+    {
+     "x": 490,
+     "y": 505,
+     "w": 620,
+     "h": 48
+    },
+    {
+     "x": 490,
+     "y": 565,
+     "w": 620,
+     "h": 48
+    }
+   ],
+   "first": 9,
+   "cols": 1
+  }
+ },
+ {
+  "theme": {
+   "version": 1,
+   "background": {
+    "image": "bg.png",
+    "fit": "fill",
+    "color": "#000000",
+    "dim": 0,
+    "effect": null
+   },
+   "fonts": [
+    {
+     "file": "DejaVuSans.ttf",
+     "family": "DejaVu Sans"
+    }
+   ],
+   "menu": {
+    "rect": {
+     "x": {
+      "pct": 30,
+      "px": 0
+     },
+     "y": {
+      "pct": 35,
+      "px": 0
+     },
+     "w": {
+      "pct": 40,
+      "px": 0
+     },
+     "h": {
+      "pct": 40,
+      "px": 0
+     }
+    },
+    "layout": "list",
+    "item_height": 48,
+    "spacing": 12,
+    "font": "DejaVu Sans",
+    "size": 24,
+    "color": "#ffffff",
+    "selected_color": "#000000",
+    "highlight": {
+     "color": "#ffffff",
+     "opacity": 100,
+     "radius": 8,
+     "padding": 8
+    },
+    "panel": null,
+    "icon_size": 32,
+    "show_icons": true,
+    "highlight_style": "fill",
+    "columns": 3
+   },
+   "title": {
+    "text": "Choose a system",
+    "x": {
+     "pct": 50,
+     "px": 0
+    },
+    "y": {
+     "pct": 20,
+     "px": 0
+    },
+    "font": "DejaVu Sans",
+    "size": 36,
+    "color": "#ffffff",
+    "align": "center"
+   },
+   "countdown": {
+    "text": "Starting in %d s",
+    "x": {
+     "pct": 50,
+     "px": 0
+    },
+    "y": {
+     "pct": 80,
+     "px": 0
+    },
+    "font": "DejaVu Sans",
+    "size": 20,
+    "color": "#ffffff",
+    "align": "center"
+   },
+   "hint": null,
+   "icons": {},
+   "animation": {
+    "speed": 100,
+    "entrance": {
+     "style": "none",
+     "duration_ms": 320,
+     "stagger_ms": 45,
+     "distance": 24,
+     "easing": "ease-out-cubic"
+    },
+    "highlight": {
+     "duration_ms": 0,
+     "easing": "ease-out-cubic"
+    },
+    "selected": {
+     "icon_scale": 100,
+     "duration_ms": 160,
+     "easing": "ease-out-cubic"
+    },
+    "idle": {
+     "style": "none",
+     "period_ms": 2400,
+     "amount": 25
+    },
+    "exit": {
+     "style": "none",
+     "duration_ms": 350,
+     "easing": "ease-in-cubic"
+    }
+   }
+  },
+  "size": [
+   1600,
+   900
+  ],
+  "count": 3,
+  "selected": 99,
+  "placed": {
+   "rects": [
+    {
+     "x": 480,
+     "y": 315,
+     "w": 640,
+     "h": 48
+    },
+    {
+     "x": 480,
+     "y": 375,
+     "w": 640,
+     "h": 48
+    },
+    {
+     "x": 480,
+     "y": 435,
+     "w": 640,
+     "h": 48
+    }
+   ],
+   "first": 0,
+   "cols": 1
+  }
+ },
+ {
+  "theme": {
+   "version": 1,
+   "background": {
+    "image": "bg.png",
+    "fit": "fill",
+    "color": "#000000",
+    "dim": 0,
+    "effect": null
+   },
+   "fonts": [
+    {
+     "file": "DejaVuSans.ttf",
+     "family": "DejaVu Sans"
+    }
+   ],
+   "menu": {
+    "rect": {
+     "x": {
+      "pct": 30,
+      "px": 0
+     },
+     "y": {
+      "pct": 35,
+      "px": 0
+     },
+     "w": {
+      "pct": 40,
+      "px": 0
+     },
+     "h": {
+      "pct": 40,
+      "px": 0
+     }
+    },
+    "layout": "row",
+    "item_height": 150,
+    "spacing": 12,
+    "font": "DejaVu Sans",
+    "size": 24,
+    "color": "#ffffff",
+    "selected_color": "#000000",
+    "highlight": {
+     "color": "#ffffff",
+     "opacity": 100,
+     "radius": 8,
+     "padding": 8
+    },
+    "panel": null,
+    "icon_size": 32,
+    "show_icons": true,
+    "highlight_style": "fill",
+    "columns": 3
+   },
+   "title": {
+    "text": "Choose a system",
+    "x": {
+     "pct": 50,
+     "px": 0
+    },
+    "y": {
+     "pct": 20,
+     "px": 0
+    },
+    "font": "DejaVu Sans",
+    "size": 36,
+    "color": "#ffffff",
+    "align": "center"
+   },
+   "countdown": {
+    "text": "Starting in %d s",
+    "x": {
+     "pct": 50,
+     "px": 0
+    },
+    "y": {
+     "pct": 80,
+     "px": 0
+    },
+    "font": "DejaVu Sans",
+    "size": 20,
+    "color": "#ffffff",
+    "align": "center"
+   },
+   "hint": null,
+   "icons": {},
+   "animation": {
+    "speed": 100,
+    "entrance": {
+     "style": "none",
+     "duration_ms": 320,
+     "stagger_ms": 45,
+     "distance": 24,
+     "easing": "ease-out-cubic"
+    },
+    "highlight": {
+     "duration_ms": 0,
+     "easing": "ease-out-cubic"
+    },
+    "selected": {
+     "icon_scale": 100,
+     "duration_ms": 160,
+     "easing": "ease-out-cubic"
+    },
+    "idle": {
+     "style": "none",
+     "period_ms": 2400,
+     "amount": 25
+    },
+    "exit": {
+     "style": "none",
+     "duration_ms": 350,
+     "easing": "ease-in-cubic"
+    }
+   }
+  },
+  "size": [
+   1600,
+   900
+  ],
+  "count": 4,
+  "selected": 0,
+  "placed": {
+   "rects": [
+    {
+     "x": 482,
+     "y": 315,
+     "w": 150,
+     "h": 150
+    },
+    {
+     "x": 644,
+     "y": 315,
+     "w": 150,
+     "h": 150
+    },
+    {
+     "x": 806,
+     "y": 315,
+     "w": 150,
+     "h": 150
+    },
+    {
+     "x": 968,
+     "y": 315,
+     "w": 150,
+     "h": 150
+    }
+   ],
+   "first": 0,
+   "cols": 1
+  }
+ },
+ {
+  "theme": {
+   "version": 1,
+   "background": {
+    "image": "bg.png",
+    "fit": "fill",
+    "color": "#000000",
+    "dim": 0,
+    "effect": null
+   },
+   "fonts": [
+    {
+     "file": "DejaVuSans.ttf",
+     "family": "DejaVu Sans"
+    }
+   ],
+   "menu": {
+    "rect": {
+     "x": {
+      "pct": 30,
+      "px": 0
+     },
+     "y": {
+      "pct": 35,
+      "px": 0
+     },
+     "w": {
+      "pct": 40,
+      "px": 0
+     },
+     "h": {
+      "pct": 40,
+      "px": 0
+     }
+    },
+    "layout": "row",
+    "item_height": 150,
+    "spacing": 12,
+    "font": "DejaVu Sans",
+    "size": 24,
+    "color": "#ffffff",
+    "selected_color": "#000000",
+    "highlight": {
+     "color": "#ffffff",
+     "opacity": 100,
+     "radius": 8,
+     "padding": 8
+    },
+    "panel": {
+     "color": "#000000",
+     "opacity": 50,
+     "radius": 4,
+     "padding": 10
+    },
+    "icon_size": 32,
+    "show_icons": true,
+    "highlight_style": "fill",
+    "columns": 3
+   },
+   "title": {
+    "text": "Choose a system",
+    "x": {
+     "pct": 50,
+     "px": 0
+    },
+    "y": {
+     "pct": 20,
+     "px": 0
+    },
+    "font": "DejaVu Sans",
+    "size": 36,
+    "color": "#ffffff",
+    "align": "center"
+   },
+   "countdown": {
+    "text": "Starting in %d s",
+    "x": {
+     "pct": 50,
+     "px": 0
+    },
+    "y": {
+     "pct": 80,
+     "px": 0
+    },
+    "font": "DejaVu Sans",
+    "size": 20,
+    "color": "#ffffff",
+    "align": "center"
+   },
+   "hint": null,
+   "icons": {},
+   "animation": {
+    "speed": 100,
+    "entrance": {
+     "style": "none",
+     "duration_ms": 320,
+     "stagger_ms": 45,
+     "distance": 24,
+     "easing": "ease-out-cubic"
+    },
+    "highlight": {
+     "duration_ms": 0,
+     "easing": "ease-out-cubic"
+    },
+    "selected": {
+     "icon_scale": 100,
+     "duration_ms": 160,
+     "easing": "ease-out-cubic"
+    },
+    "idle": {
+     "style": "none",
+     "period_ms": 2400,
+     "amount": 25
+    },
+    "exit": {
+     "style": "none",
+     "duration_ms": 350,
+     "easing": "ease-in-cubic"
+    }
+   }
+  },
+  "size": [
+   1600,
+   900
+  ],
+  "count": 14,
+  "selected": 7,
+  "placed": {
+   "rects": [
+    {
+     "x": 563,
+     "y": 325,
+     "w": 150,
+     "h": 150
+    },
+    {
+     "x": 725,
+     "y": 325,
+     "w": 150,
+     "h": 150
+    },
+    {
+     "x": 887,
+     "y": 325,
+     "w": 150,
+     "h": 150
+    }
+   ],
+   "first": 5,
+   "cols": 1
+  }
+ },
+ {
+  "theme": {
+   "version": 1,
+   "background": {
+    "image": "bg.png",
+    "fit": "fill",
+    "color": "#000000",
+    "dim": 0,
+    "effect": null
+   },
+   "fonts": [
+    {
+     "file": "DejaVuSans.ttf",
+     "family": "DejaVu Sans"
+    }
+   ],
+   "menu": {
+    "rect": {
+     "x": {
+      "pct": 30,
+      "px": 0
+     },
+     "y": {
+      "pct": 35,
+      "px": 0
+     },
+     "w": {
+      "pct": 40,
+      "px": 0
+     },
+     "h": {
+      "pct": 40,
+      "px": 0
+     }
+    },
+    "layout": "row",
+    "item_height": 150,
+    "spacing": 12,
+    "font": "DejaVu Sans",
+    "size": 24,
+    "color": "#ffffff",
+    "selected_color": "#000000",
+    "highlight": {
+     "color": "#ffffff",
+     "opacity": 100,
+     "radius": 8,
+     "padding": 8
+    },
+    "panel": {
+     "color": "#000000",
+     "opacity": 50,
+     "radius": 4,
+     "padding": 10
+    },
+    "icon_size": 32,
+    "show_icons": true,
+    "highlight_style": "fill",
+    "columns": 3
+   },
+   "title": {
+    "text": "Choose a system",
+    "x": {
+     "pct": 50,
+     "px": 0
+    },
+    "y": {
+     "pct": 20,
+     "px": 0
+    },
+    "font": "DejaVu Sans",
+    "size": 36,
+    "color": "#ffffff",
+    "align": "center"
+   },
+   "countdown": {
+    "text": "Starting in %d s",
+    "x": {
+     "pct": 50,
+     "px": 0
+    },
+    "y": {
+     "pct": 80,
+     "px": 0
+    },
+    "font": "DejaVu Sans",
+    "size": 20,
+    "color": "#ffffff",
+    "align": "center"
+   },
+   "hint": null,
+   "icons": {},
+   "animation": {
+    "speed": 100,
+    "entrance": {
+     "style": "none",
+     "duration_ms": 320,
+     "stagger_ms": 45,
+     "distance": 24,
+     "easing": "ease-out-cubic"
+    },
+    "highlight": {
+     "duration_ms": 0,
+     "easing": "ease-out-cubic"
+    },
+    "selected": {
+     "icon_scale": 100,
+     "duration_ms": 160,
+     "easing": "ease-out-cubic"
+    },
+    "idle": {
+     "style": "none",
+     "period_ms": 2400,
+     "amount": 25
+    },
+    "exit": {
+     "style": "none",
+     "duration_ms": 350,
+     "easing": "ease-in-cubic"
+    }
+   }
+  },
+  "size": [
+   1600,
+   900
+  ],
+  "count": 14,
+  "selected": 13,
+  "placed": {
+   "rects": [
+    {
+     "x": 563,
+     "y": 325,
+     "w": 150,
+     "h": 150
+    },
+    {
+     "x": 725,
+     "y": 325,
+     "w": 150,
+     "h": 150
+    },
+    {
+     "x": 887,
+     "y": 325,
+     "w": 150,
+     "h": 150
+    }
+   ],
+   "first": 11,
+   "cols": 1
+  }
+ },
+ {
+  "theme": {
+   "version": 1,
+   "background": {
+    "image": "bg.png",
+    "fit": "fill",
+    "color": "#000000",
+    "dim": 0,
+    "effect": null
+   },
+   "fonts": [
+    {
+     "file": "DejaVuSans.ttf",
+     "family": "DejaVu Sans"
+    }
+   ],
+   "menu": {
+    "rect": {
+     "x": {
+      "pct": 30,
+      "px": 0
+     },
+     "y": {
+      "pct": 35,
+      "px": 0
+     },
+     "w": {
+      "pct": 40,
+      "px": 0
+     },
+     "h": {
+      "pct": 40,
+      "px": 0
+     }
+    },
+    "layout": "row",
+    "item_height": 150,
+    "spacing": 12,
+    "font": "DejaVu Sans",
+    "size": 24,
+    "color": "#ffffff",
+    "selected_color": "#000000",
+    "highlight": {
+     "color": "#ffffff",
+     "opacity": 100,
+     "radius": 8,
+     "padding": 8
+    },
+    "panel": null,
+    "icon_size": 32,
+    "show_icons": true,
+    "highlight_style": "fill",
+    "columns": 3
+   },
+   "title": {
+    "text": "Choose a system",
+    "x": {
+     "pct": 50,
+     "px": 0
+    },
+    "y": {
+     "pct": 20,
+     "px": 0
+    },
+    "font": "DejaVu Sans",
+    "size": 36,
+    "color": "#ffffff",
+    "align": "center"
+   },
+   "countdown": {
+    "text": "Starting in %d s",
+    "x": {
+     "pct": 50,
+     "px": 0
+    },
+    "y": {
+     "pct": 80,
+     "px": 0
+    },
+    "font": "DejaVu Sans",
+    "size": 20,
+    "color": "#ffffff",
+    "align": "center"
+   },
+   "hint": null,
+   "icons": {},
+   "animation": {
+    "speed": 100,
+    "entrance": {
+     "style": "none",
+     "duration_ms": 320,
+     "stagger_ms": 45,
+     "distance": 24,
+     "easing": "ease-out-cubic"
+    },
+    "highlight": {
+     "duration_ms": 0,
+     "easing": "ease-out-cubic"
+    },
+    "selected": {
+     "icon_scale": 100,
+     "duration_ms": 160,
+     "easing": "ease-out-cubic"
+    },
+    "idle": {
+     "style": "none",
+     "period_ms": 2400,
+     "amount": 25
+    },
+    "exit": {
+     "style": "none",
+     "duration_ms": 350,
+     "easing": "ease-in-cubic"
+    }
+   }
+  },
+  "size": [
+   1600,
+   900
+  ],
+  "count": 3,
+  "selected": 99,
+  "placed": {
+   "rects": [
+    {
+     "x": 563,
+     "y": 315,
+     "w": 150,
+     "h": 150
+    },
+    {
+     "x": 725,
+     "y": 315,
+     "w": 150,
+     "h": 150
+    },
+    {
+     "x": 887,
+     "y": 315,
+     "w": 150,
+     "h": 150
+    }
+   ],
+   "first": 0,
+   "cols": 1
+  }
+ },
+ {
+  "theme": {
+   "version": 1,
+   "background": {
+    "image": "bg.png",
+    "fit": "fill",
+    "color": "#000000",
+    "dim": 0,
+    "effect": null
+   },
+   "fonts": [
+    {
+     "file": "DejaVuSans.ttf",
+     "family": "DejaVu Sans"
+    }
+   ],
+   "menu": {
+    "rect": {
+     "x": {
+      "pct": 30,
+      "px": 0
+     },
+     "y": {
+      "pct": 35,
+      "px": 0
+     },
+     "w": {
+      "pct": 40,
+      "px": 0
+     },
+     "h": {
+      "pct": 40,
+      "px": 0
+     }
+    },
+    "layout": "grid",
+    "item_height": 150,
+    "spacing": 12,
+    "font": "DejaVu Sans",
+    "size": 24,
+    "color": "#ffffff",
+    "selected_color": "#000000",
+    "highlight": {
+     "color": "#ffffff",
+     "opacity": 100,
+     "radius": 8,
+     "padding": 8
+    },
+    "panel": null,
+    "icon_size": 32,
+    "show_icons": true,
+    "highlight_style": "fill",
+    "columns": 3
+   },
+   "title": {
+    "text": "Choose a system",
+    "x": {
+     "pct": 50,
+     "px": 0
+    },
+    "y": {
+     "pct": 20,
+     "px": 0
+    },
+    "font": "DejaVu Sans",
+    "size": 36,
+    "color": "#ffffff",
+    "align": "center"
+   },
+   "countdown": {
+    "text": "Starting in %d s",
+    "x": {
+     "pct": 50,
+     "px": 0
+    },
+    "y": {
+     "pct": 80,
+     "px": 0
+    },
+    "font": "DejaVu Sans",
+    "size": 20,
+    "color": "#ffffff",
+    "align": "center"
+   },
+   "hint": null,
+   "icons": {},
+   "animation": {
+    "speed": 100,
+    "entrance": {
+     "style": "none",
+     "duration_ms": 320,
+     "stagger_ms": 45,
+     "distance": 24,
+     "easing": "ease-out-cubic"
+    },
+    "highlight": {
+     "duration_ms": 0,
+     "easing": "ease-out-cubic"
+    },
+    "selected": {
+     "icon_scale": 100,
+     "duration_ms": 160,
+     "easing": "ease-out-cubic"
+    },
+    "idle": {
+     "style": "none",
+     "period_ms": 2400,
+     "amount": 25
+    },
+    "exit": {
+     "style": "none",
+     "duration_ms": 350,
+     "easing": "ease-in-cubic"
+    }
+   }
+  },
+  "size": [
+   1600,
+   900
+  ],
+  "count": 4,
+  "selected": 0,
+  "placed": {
+   "rects": [
+    {
+     "x": 563,
+     "y": 315,
+     "w": 150,
+     "h": 150
+    },
+    {
+     "x": 725,
+     "y": 315,
+     "w": 150,
+     "h": 150
+    },
+    {
+     "x": 887,
+     "y": 315,
+     "w": 150,
+     "h": 150
+    },
+    {
+     "x": 563,
+     "y": 477,
+     "w": 150,
+     "h": 150
+    }
+   ],
+   "first": 0,
+   "cols": 3
+  }
+ },
+ {
+  "theme": {
+   "version": 1,
+   "background": {
+    "image": "bg.png",
+    "fit": "fill",
+    "color": "#000000",
+    "dim": 0,
+    "effect": null
+   },
+   "fonts": [
+    {
+     "file": "DejaVuSans.ttf",
+     "family": "DejaVu Sans"
+    }
+   ],
+   "menu": {
+    "rect": {
+     "x": {
+      "pct": 30,
+      "px": 0
+     },
+     "y": {
+      "pct": 35,
+      "px": 0
+     },
+     "w": {
+      "pct": 40,
+      "px": 0
+     },
+     "h": {
+      "pct": 40,
+      "px": 0
+     }
+    },
+    "layout": "grid",
+    "item_height": 150,
+    "spacing": 12,
+    "font": "DejaVu Sans",
+    "size": 24,
+    "color": "#ffffff",
+    "selected_color": "#000000",
+    "highlight": {
+     "color": "#ffffff",
+     "opacity": 100,
+     "radius": 8,
+     "padding": 8
+    },
+    "panel": {
+     "color": "#000000",
+     "opacity": 50,
+     "radius": 4,
+     "padding": 10
+    },
+    "icon_size": 32,
+    "show_icons": true,
+    "highlight_style": "fill",
+    "columns": 3
+   },
+   "title": {
+    "text": "Choose a system",
+    "x": {
+     "pct": 50,
+     "px": 0
+    },
+    "y": {
+     "pct": 20,
+     "px": 0
+    },
+    "font": "DejaVu Sans",
+    "size": 36,
+    "color": "#ffffff",
+    "align": "center"
+   },
+   "countdown": {
+    "text": "Starting in %d s",
+    "x": {
+     "pct": 50,
+     "px": 0
+    },
+    "y": {
+     "pct": 80,
+     "px": 0
+    },
+    "font": "DejaVu Sans",
+    "size": 20,
+    "color": "#ffffff",
+    "align": "center"
+   },
+   "hint": null,
+   "icons": {},
+   "animation": {
+    "speed": 100,
+    "entrance": {
+     "style": "none",
+     "duration_ms": 320,
+     "stagger_ms": 45,
+     "distance": 24,
+     "easing": "ease-out-cubic"
+    },
+    "highlight": {
+     "duration_ms": 0,
+     "easing": "ease-out-cubic"
+    },
+    "selected": {
+     "icon_scale": 100,
+     "duration_ms": 160,
+     "easing": "ease-out-cubic"
+    },
+    "idle": {
+     "style": "none",
+     "period_ms": 2400,
+     "amount": 25
+    },
+    "exit": {
+     "style": "none",
+     "duration_ms": 350,
+     "easing": "ease-in-cubic"
+    }
+   }
+  },
+  "size": [
+   1600,
+   900
+  ],
+  "count": 14,
+  "selected": 7,
+  "placed": {
+   "rects": [
+    {
+     "x": 563,
+     "y": 325,
+     "w": 150,
+     "h": 150
+    },
+    {
+     "x": 725,
+     "y": 325,
+     "w": 150,
+     "h": 150
+    },
+    {
+     "x": 887,
+     "y": 325,
+     "w": 150,
+     "h": 150
+    },
+    {
+     "x": 563,
+     "y": 487,
+     "w": 150,
+     "h": 150
+    },
+    {
+     "x": 725,
+     "y": 487,
+     "w": 150,
+     "h": 150
+    },
+    {
+     "x": 887,
+     "y": 487,
+     "w": 150,
+     "h": 150
+    }
+   ],
+   "first": 3,
+   "cols": 3
+  }
+ },
+ {
+  "theme": {
+   "version": 1,
+   "background": {
+    "image": "bg.png",
+    "fit": "fill",
+    "color": "#000000",
+    "dim": 0,
+    "effect": null
+   },
+   "fonts": [
+    {
+     "file": "DejaVuSans.ttf",
+     "family": "DejaVu Sans"
+    }
+   ],
+   "menu": {
+    "rect": {
+     "x": {
+      "pct": 30,
+      "px": 0
+     },
+     "y": {
+      "pct": 35,
+      "px": 0
+     },
+     "w": {
+      "pct": 40,
+      "px": 0
+     },
+     "h": {
+      "pct": 40,
+      "px": 0
+     }
+    },
+    "layout": "grid",
+    "item_height": 150,
+    "spacing": 12,
+    "font": "DejaVu Sans",
+    "size": 24,
+    "color": "#ffffff",
+    "selected_color": "#000000",
+    "highlight": {
+     "color": "#ffffff",
+     "opacity": 100,
+     "radius": 8,
+     "padding": 8
+    },
+    "panel": {
+     "color": "#000000",
+     "opacity": 50,
+     "radius": 4,
+     "padding": 10
+    },
+    "icon_size": 32,
+    "show_icons": true,
+    "highlight_style": "fill",
+    "columns": 3
+   },
+   "title": {
+    "text": "Choose a system",
+    "x": {
+     "pct": 50,
+     "px": 0
+    },
+    "y": {
+     "pct": 20,
+     "px": 0
+    },
+    "font": "DejaVu Sans",
+    "size": 36,
+    "color": "#ffffff",
+    "align": "center"
+   },
+   "countdown": {
+    "text": "Starting in %d s",
+    "x": {
+     "pct": 50,
+     "px": 0
+    },
+    "y": {
+     "pct": 80,
+     "px": 0
+    },
+    "font": "DejaVu Sans",
+    "size": 20,
+    "color": "#ffffff",
+    "align": "center"
+   },
+   "hint": null,
+   "icons": {},
+   "animation": {
+    "speed": 100,
+    "entrance": {
+     "style": "none",
+     "duration_ms": 320,
+     "stagger_ms": 45,
+     "distance": 24,
+     "easing": "ease-out-cubic"
+    },
+    "highlight": {
+     "duration_ms": 0,
+     "easing": "ease-out-cubic"
+    },
+    "selected": {
+     "icon_scale": 100,
+     "duration_ms": 160,
+     "easing": "ease-out-cubic"
+    },
+    "idle": {
+     "style": "none",
+     "period_ms": 2400,
+     "amount": 25
+    },
+    "exit": {
+     "style": "none",
+     "duration_ms": 350,
+     "easing": "ease-in-cubic"
+    }
+   }
+  },
+  "size": [
+   1600,
+   900
+  ],
+  "count": 14,
+  "selected": 13,
+  "placed": {
+   "rects": [
+    {
+     "x": 563,
+     "y": 325,
+     "w": 150,
+     "h": 150
+    },
+    {
+     "x": 725,
+     "y": 325,
+     "w": 150,
+     "h": 150
+    },
+    {
+     "x": 887,
+     "y": 325,
+     "w": 150,
+     "h": 150
+    },
+    {
+     "x": 563,
+     "y": 487,
+     "w": 150,
+     "h": 150
+    },
+    {
+     "x": 725,
+     "y": 487,
+     "w": 150,
+     "h": 150
+    }
+   ],
+   "first": 9,
+   "cols": 3
+  }
+ },
+ {
+  "theme": {
+   "version": 1,
+   "background": {
+    "image": "bg.png",
+    "fit": "fill",
+    "color": "#000000",
+    "dim": 0,
+    "effect": null
+   },
+   "fonts": [
+    {
+     "file": "DejaVuSans.ttf",
+     "family": "DejaVu Sans"
+    }
+   ],
+   "menu": {
+    "rect": {
+     "x": {
+      "pct": 30,
+      "px": 0
+     },
+     "y": {
+      "pct": 35,
+      "px": 0
+     },
+     "w": {
+      "pct": 40,
+      "px": 0
+     },
+     "h": {
+      "pct": 40,
+      "px": 0
+     }
+    },
+    "layout": "grid",
+    "item_height": 150,
+    "spacing": 12,
+    "font": "DejaVu Sans",
+    "size": 24,
+    "color": "#ffffff",
+    "selected_color": "#000000",
+    "highlight": {
+     "color": "#ffffff",
+     "opacity": 100,
+     "radius": 8,
+     "padding": 8
+    },
+    "panel": null,
+    "icon_size": 32,
+    "show_icons": true,
+    "highlight_style": "fill",
+    "columns": 3
+   },
+   "title": {
+    "text": "Choose a system",
+    "x": {
+     "pct": 50,
+     "px": 0
+    },
+    "y": {
+     "pct": 20,
+     "px": 0
+    },
+    "font": "DejaVu Sans",
+    "size": 36,
+    "color": "#ffffff",
+    "align": "center"
+   },
+   "countdown": {
+    "text": "Starting in %d s",
+    "x": {
+     "pct": 50,
+     "px": 0
+    },
+    "y": {
+     "pct": 80,
+     "px": 0
+    },
+    "font": "DejaVu Sans",
+    "size": 20,
+    "color": "#ffffff",
+    "align": "center"
+   },
+   "hint": null,
+   "icons": {},
+   "animation": {
+    "speed": 100,
+    "entrance": {
+     "style": "none",
+     "duration_ms": 320,
+     "stagger_ms": 45,
+     "distance": 24,
+     "easing": "ease-out-cubic"
+    },
+    "highlight": {
+     "duration_ms": 0,
+     "easing": "ease-out-cubic"
+    },
+    "selected": {
+     "icon_scale": 100,
+     "duration_ms": 160,
+     "easing": "ease-out-cubic"
+    },
+    "idle": {
+     "style": "none",
+     "period_ms": 2400,
+     "amount": 25
+    },
+    "exit": {
+     "style": "none",
+     "duration_ms": 350,
+     "easing": "ease-in-cubic"
+    }
+   }
+  },
+  "size": [
+   1600,
+   900
+  ],
+  "count": 3,
+  "selected": 99,
+  "placed": {
+   "rects": [
+    {
+     "x": 563,
+     "y": 315,
+     "w": 150,
+     "h": 150
+    },
+    {
+     "x": 725,
+     "y": 315,
+     "w": 150,
+     "h": 150
+    },
+    {
+     "x": 887,
+     "y": 315,
+     "w": 150,
+     "h": 150
+    }
+   ],
+   "first": 0,
+   "cols": 3
+  }
+ }
+]

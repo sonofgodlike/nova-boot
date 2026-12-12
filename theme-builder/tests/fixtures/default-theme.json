@@ -4,7 +4,8 @@
     "image": "background.png",
     "fit": "fill",
     "color": "#000000",
-    "dim": 0
+    "dim": 0,
+    "effect": null
   },
   "fonts": [
     {
@@ -46,7 +47,9 @@
     },
     "panel": null,
     "icon_size": 32,
-    "show_icons": true
+    "show_icons": true,
+    "highlight_style": "fill",
+    "columns": 4
   },
   "title": {
     "text": "Choose a system",
@@ -79,5 +82,34 @@
     "align": "center"
   },
   "hint": null,
-  "icons": {}
+  "icons": {},
+  "animation": {
+    "speed": 100,
+    "entrance": {
+      "style": "none",
+      "duration_ms": 320,
+      "stagger_ms": 45,
+      "distance": 24,
+      "easing": "ease-out-cubic"
+    },
+    "highlight": {
+      "duration_ms": 0,
+      "easing": "ease-out-cubic"
+    },
+    "selected": {
+      "icon_scale": 100,
+      "duration_ms": 160,
+      "easing": "ease-out-cubic"
+    },
+    "idle": {
+      "style": "none",
+      "period_ms": 2400,
+      "amount": 25
+    },
+    "exit": {
+      "style": "none",
+      "duration_ms": 350,
+      "easing": "ease-in-cubic"
+    }
+  }
 }

@@ -6,7 +6,7 @@
 
 import type { Len, Problem, Rect, TextEl, Theme, ViewEntry } from "./model";
 
-export type ElementId = "background" | "menu" | "title" | "countdown" | "hint" | "icons";
+export type ElementId = "background" | "menu" | "title" | "countdown" | "hint" | "icons" | "animation";
 export type TextId = "title" | "countdown" | "hint";
 export type Handle = "n" | "s" | "e" | "w" | "ne" | "nw" | "se" | "sw";
 
@@ -304,4 +304,77 @@ export function folderName(dir: string): string {
 /** One line per problem: the field, then what is wrong with it. */
 export function problemLines(problems: Problem[]): string[] {
   return problems.map((p) => (p.path ? `${p.path}: ${p.message}` : p.message));
+}
+
+/** The menu items' rectangles as the renderer places them (layout.rs `place`). */
+export interface Placed {
+  /** The visible items' rectangles, first visible first. */
+  rects: PxRect[];
+  /** Index of the first visible item. */
+  first: number;
+  /** Items per row: grid columns as drawn (fewer when they do not fit), 1 for list and row. */
+  cols: number;
+}
+
+/** Where `count` items of `theme`'s menu sit at `size` with `selected` scrolled into view. */
+export function placeItems(theme: Theme, size: Size, count: number, selected: number): Placed {
+  const m = theme.menu;
+  const menu = rectPx(m.rect, size);
+  const pad = m.panel ? m.panel.padding : 0;
+  const area = { x: menu.x + pad, y: menu.y + pad, w: menu.w - 2 * pad, h: menu.h - 2 * pad };
+  if (count === 0 || area.w <= 0 || area.h <= 0) return { rects: [], first: 0, cols: 1 };
+  const ih = Math.max(1, m.item_height);
+  const sp = m.spacing;
+  const step = ih + sp;
+  const fit = (along: number) => Math.max(1, Math.floor((along + sp) / step));
+  const sel = Math.min(Math.max(0, selected), count - 1);
+  let cols = 1;
+  let first: number;
+  let visible: number;
+  if (m.layout === "grid") {
+    cols = Math.min(Math.max(1, m.columns), fit(area.w), count);
+    const rows = Math.ceil(count / cols);
+    const shownRows = Math.min(rows, fit(area.h));
+    const row = Math.floor(sel / cols);
+    const firstRow = row < shownRows ? 0 : row + 1 - shownRows;
+    first = firstRow * cols;
+    visible = Math.min(shownRows * cols, count - first);
+  } else {
+    visible = Math.min(count, fit(m.layout === "list" ? area.h : area.w));
+    first = sel < visible ? 0 : sel + 1 - visible;
+  }
+  const across = m.layout === "grid" ? cols : visible;
+  const x0 = area.x + Math.trunc((area.w - (across * step - sp)) / 2);
+  const rects: PxRect[] = [];
+  for (let i = first; i < first + visible; i++) {
+    if (m.layout === "list") rects.push({ x: area.x, y: area.y + (i - first) * step, w: area.w, h: ih });
+    else if (m.layout === "row") rects.push({ x: x0 + (i - first) * step, y: area.y, w: ih, h: ih });
+    else {
+      const row = Math.floor(i / cols) - Math.floor(first / cols);
+      rects.push({ x: x0 + (i % cols) * step, y: area.y + row * step, w: ih, h: ih });
+    }
+  }
+  return { rects, first, cols };
+}
+
+/** The menu entry drawn at frame pixel (x, y) (inside the menu rect), or `null`. */
+export function entryAt(theme: Theme, size: Size, count: number, selected: number, x: number, y: number): number | null {
+  if (!inside(rectPx(theme.menu.rect, size), x, y)) return null;
+  const p = placeItems(theme, size, count, selected);
+  const i = p.rects.findIndex((r) => inside(r, x, y));
+  return i < 0 ? null : p.first + i;
+}
+
+export type ArrowKey = "ArrowUp" | "ArrowDown" | "ArrowLeft" | "ArrowRight";
+
+/**
+ * The entry selected after pressing `key` on the boot screen: Up/Left go back one and Down/Right
+ * forward one, except in a grid, where Up and Down go a whole row. Stops at the ends.
+ */
+export function moveSelection(theme: Theme, size: Size, count: number, selected: number, key: ArrowKey): number {
+  if (count === 0) return 0;
+  const cols = theme.menu.layout === "grid" ? placeItems(theme, size, count, selected).cols : 1;
+  const step = { ArrowUp: -cols, ArrowDown: cols, ArrowLeft: -1, ArrowRight: 1 }[key];
+  const next = selected + step;
+  return next < 0 || next >= count ? selected : next;
 }
