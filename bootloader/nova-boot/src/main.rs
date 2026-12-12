@@ -8,6 +8,7 @@
 
 extern crate alloc;
 
+mod clock;
 mod console;
 mod fs;
 mod gfx;
@@ -24,7 +25,6 @@ use nova_core::entries::{
 };
 use nova_core::menu::{Event, Menu, Outcome};
 use nova_core::text::decode_text;
-use core::time::Duration;
 use uefi::prelude::*;
 use uefi::runtime::{ResetType, VariableAttributes, VariableVendor};
 use uefi::{cstr16, CStr16, Handle};
@@ -34,8 +34,10 @@ use themed::Screen;
 const CONFIG_PATH: &str = "\\EFI\\nova-boot\\boot.conf";
 /// A bigger boot.conf is not read, so it cannot use up the firmware's memory.
 const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
-const POLL: Duration = Duration::from_millis(100);
-const POLLS_PER_SECOND: u32 = 10;
+/// How often keys are read while nothing moves.
+const POLL_MS: u64 = 100;
+/// One frame at 30 frames a second, while something moves.
+const FRAME_MS: u64 = 33;
 
 #[entry]
 fn main() -> Status {
@@ -67,62 +69,118 @@ fn main() -> Status {
         menu.stop_countdown();
     }
 
-    let mut screen = own.and_then(|volume| load_theme(volume, &entries, &mut notices));
+    let clock = clock::Clock::calibrate();
+    let mut screen = own.and_then(|volume| load_theme(volume, &entries, menu.selected, clock, &mut notices));
 
     let mut redraw = true;
-    let mut polls = 0;
+    let mut next_second = clock.now_ms() + 1000;
     loop {
-        if redraw {
+        let frame_start = clock.now_ms();
+        let mut run_now = None;
+        // Every waiting key, before anything is drawn: keys never wait for an animation.
+        while let Some(key) = console::poll_key() {
             if let Some(s) = &mut screen {
-                if !s.draw(&menu) {
+                s.key_pressed(frame_start);
+            }
+            match menu.handle(Event::Key(key)) {
+                Outcome::Nothing => {}
+                Outcome::Redraw => redraw = true,
+                Outcome::Run(i) => {
+                    run_now = Some(i);
+                    break;
+                }
+            }
+        }
+        // The countdown follows the clock, however long frames take.
+        let mut whole = false;
+        while run_now.is_none() && frame_start >= next_second {
+            next_second += 1000;
+            // The themed screen is redrawn (and copied whole) every second,
+            // in case something else drew over it.
+            whole = screen.is_some();
+            redraw |= whole;
+            match menu.handle(Event::SecondElapsed) {
+                Outcome::Nothing => {}
+                Outcome::Redraw => redraw = true,
+                Outcome::Run(i) => run_now = Some(i),
+            }
+        }
+        if let Some(i) = run_now {
+            if let Some(s) = &mut screen {
+                s.select(menu.selected, frame_start);
+                play_exit(s, &menu, clock);
+                s.leave();
+                // Back to a text mode the console knows, for messages.
+                console::reset();
+            }
+            run(own, &entries[i]);
+            menu.stop_countdown();
+            if let Some(s) = &mut screen {
+                s.restart(menu.selected, clock.now_ms());
+            }
+            redraw = true;
+            next_second = clock.now_ms() + 1000;
+            continue;
+        }
+
+        let mut busy = false;
+        if let Some(s) = &mut screen {
+            s.select(menu.selected, frame_start);
+            match s.tick(&menu, frame_start, redraw, whole) {
+                Some(b) => busy = b,
+                None => {
                     // Graphics are gone: say so and use the text menu from now on.
                     screen = None;
                     console::reset();
                     notices.insert(0, "Theme not used: graphics mode lost".into());
+                    redraw = true;
                 }
-            }
-            if screen.is_none() {
-                console::draw(&entries, &menu, &notices);
-            }
-            redraw = false;
-        }
-        let outcome = match console::poll_key() {
-            Some(key) => menu.handle(Event::Key(key)),
-            None => {
-                boot::stall(POLL);
-                polls += 1;
-                if polls < POLLS_PER_SECOND {
-                    Outcome::Nothing
-                } else {
-                    polls = 0;
-                    // The themed screen is redrawn every second, in case
-                    // something else drew over it.
-                    redraw |= screen.is_some();
-                    menu.handle(Event::SecondElapsed)
-                }
-            }
-        };
-        match outcome {
-            Outcome::Nothing => {}
-            Outcome::Redraw => redraw = true,
-            Outcome::Run(i) => {
-                if let Some(screen) = &mut screen {
-                    screen.leave();
-                    // Back to a text mode the console knows, for messages.
-                    console::reset();
-                }
-                run(own, &entries[i]);
-                menu.stop_countdown();
-                redraw = true;
             }
         }
+        if screen.is_none() && redraw {
+            console::draw(&entries, &menu, &notices);
+        }
+        redraw = false;
+        if busy {
+            // 30 frames a second; a slow frame is simply followed by the next.
+            let spent = clock.now_ms().saturating_sub(frame_start);
+            clock.wait(FRAME_MS.saturating_sub(spent));
+        } else {
+            clock.wait(POLL_MS);
+        }
+    }
+}
+
+/// Plays the exit animation until it ends or a key is pressed.
+fn play_exit(s: &mut Screen, menu: &Menu, clock: clock::Clock) {
+    let start = clock.now_ms();
+    s.launch(start);
+    if s.exit_done(start) {
+        return;
+    }
+    let mut frames = 0;
+    loop {
+        let now = clock.now_ms();
+        if console::poll_key().is_some() {
+            themed::serial_log(&format!("nova-boot: exit animation skipped after {} ms", now - start));
+            return;
+        }
+        if s.exit_done(now) {
+            themed::serial_log(&format!("nova-boot: exit animation played: {frames} frames in {} ms", now - start));
+            return;
+        }
+        if s.tick(menu, now, true, false).is_none() {
+            return;
+        }
+        frames += 1;
+        clock.wait(FRAME_MS.saturating_sub(clock.now_ms().saturating_sub(now)));
     }
 }
 
 /// Loads the theme and opens graphics mode. If the theme exists but cannot
 /// be used, or a key held at startup asks to skip it, says why in a notice
 /// and returns `None` (the text menu).
-fn load_theme(volume: Handle, entries: &[MenuEntry], notices: &mut Vec<String>) -> Option<Screen> {
+fn load_theme(volume: Handle, entries: &[MenuEntry], selected: usize, clock: clock::Clock, notices: &mut Vec<String>) -> Option<Screen> {
     if !themed::present(volume) {
         return None;
     }
@@ -143,7 +201,7 @@ fn load_theme(volume: Handle, entries: &[MenuEntry], notices: &mut Vec<String>) 
             for n in notices.iter() {
                 themed::serial_log(&format!("nova-boot: {n}"));
             }
-            Some(Screen::new(theme, assets, gfx, entries))
+            Some(Screen::new(theme, assets, gfx, entries, selected, clock))
         }
         Err(why) => {
             notices.insert(0, format!("Theme not used: {why}"));

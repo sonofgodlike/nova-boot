@@ -1,8 +1,10 @@
 //! The screen in graphics mode (GOP): picks a mode and copies a rendered
 //! [`Canvas`] onto it, whatever the framebuffer's pixel format and stride.
+//! Only the rows that changed since the last frame shown are copied; the
+//! framebuffer is never read.
 
 use alloc::vec::Vec;
-use nova_render::canvas::{pack, pick_mode, Canvas, ModeSync, PixelOrder};
+use nova_render::canvas::{changed_rows, pack_rows, pick_mode, Canvas, ModeSync, PixelOrder};
 use uefi::boot::{self, ScopedProtocol};
 use uefi::Handle;
 use uefi::proto::console::gop::{BltOp, BltPixel, BltRegion, GraphicsOutput, Mode, ModeInfo};
@@ -27,6 +29,13 @@ pub struct Gfx {
     height: u32,
     /// Reused pixel buffer for framebuffers that are drawn with Blt.
     blt: Vec<BltPixel>,
+    /// The frame on screen, to find the rows that changed; only trusted
+    /// while `shown_valid`.
+    shown: Vec<u32>,
+    /// False when the screen may not show `shown` (first frame, mode set,
+    /// screen cleared, text mode used, a failed copy): the next frame is
+    /// copied whole.
+    shown_valid: bool,
 }
 
 /// Opens the console's graphics output (the first one if the console output
@@ -63,7 +72,7 @@ fn open_on(handle: Handle) -> Option<Gfx> {
     }
     let key = mode_key(&info);
     let mode = modes.iter().find(|m| mode_key(m.info()) == key).copied();
-    Some(Gfx { gop, mode, key, sync: ModeSync::default(), width, height, blt: Vec::new() })
+    Some(Gfx { gop, mode, key, sync: ModeSync::default(), width, height, blt: Vec::new(), shown: Vec::new(), shown_valid: false })
 }
 
 impl Gfx {
@@ -73,14 +82,36 @@ impl Gfx {
         (self.width, self.height)
     }
 
-    /// Shows `c` on the whole screen. Returns `false` (nothing shown) if `c`
-    /// is not the screen's size, the screen's mode was changed and cannot be
-    /// set back, or the firmware refused the copy.
-    pub fn blit(&mut self, c: &Canvas) -> bool {
+    /// Shows `c` on the whole screen, copying only the rows that differ from
+    /// the frame shown before (all of them after [`invalidate`](Self::invalidate)
+    /// or anything else that may have changed the screen). Returns `false`
+    /// (nothing shown) if `c` is not the screen's size, the screen's mode was
+    /// changed and cannot be set back, or the firmware refused the copy.
+    ///
+    /// On success the frame is kept as the one on screen and `c` gets back
+    /// the buffer of the frame before, to render the next frame into.
+    pub fn present(&mut self, c: &mut Canvas) -> bool {
+        let shown = self.copy(c);
+        if shown {
+            core::mem::swap(&mut self.shown, &mut c.pixels);
+        }
+        self.shown_valid = shown;
+        shown
+    }
+
+    /// Makes the next [`present`](Self::present) copy the whole frame.
+    pub fn invalidate(&mut self) {
+        self.shown_valid = false;
+    }
+
+    fn copy(&mut self, c: &Canvas) -> bool {
         let Some(info) = self.restore_mode() else { return false };
-        if (c.width, c.height) != (self.width, self.height) {
+        let (w, h) = (self.width as usize, self.height as usize);
+        if (c.width, c.height) != (self.width, self.height) || c.pixels.len() != w * h {
             return false;
         }
+        let prev = self.shown_valid.then_some(&self.shown[..]);
+        let runs = changed_rows(prev, &c.pixels, w);
         let order = match raw_pixel_format(&info) {
             0 => Some(PixelOrder::Rgb),
             1 => Some(PixelOrder::Bgr),
@@ -90,7 +121,7 @@ impl Gfx {
         if let (Some(order), Ok(stride)) = (order, u32::try_from(info.stride())) {
             let mut fb = self.gop.frame_buffer();
             let base = fb.as_mut_ptr();
-            let needed = (stride as usize).checked_mul(self.height as usize * 4);
+            let needed = (stride as usize).checked_mul(h * 4);
             let big_enough = needed.is_some_and(|n| stride >= self.width && fb.size() >= n);
             // Otherwise (for example a ConSplitter reporting no framebuffer) Blt it.
             if !base.is_null() && base as usize % 4 == 0 && big_enough {
@@ -100,20 +131,32 @@ impl Gfx {
                 let out = unsafe {
                     core::slice::from_raw_parts_mut(base.cast::<u32>(), fb.size() / 4)
                 };
-                pack(c, order, stride, out);
+                for rows in runs {
+                    pack_rows(c, order, stride, out, rows);
+                }
                 return true;
             }
         }
-        self.blt.clear();
-        self.blt.extend(c.pixels.iter().map(|&p| BltPixel::from(p)));
-        self.gop
-            .blt(BltOp::BufferToVideo {
-                buffer: &self.blt,
-                src: BltRegion::Full,
-                dest: (0, 0),
-                dims: (self.width as usize, self.height as usize),
-            })
-            .is_ok()
+        self.blt.resize(w * h, BltPixel::new(0, 0, 0));
+        for rows in runs {
+            let span = rows.start * w..rows.end * w;
+            for (d, &p) in self.blt[span.clone()].iter_mut().zip(&c.pixels[span]) {
+                *d = BltPixel::from(p);
+            }
+            let ok = self
+                .gop
+                .blt(BltOp::BufferToVideo {
+                    buffer: &self.blt,
+                    src: BltRegion::SubRectangle { coords: (0, rows.start), px_stride: w },
+                    dest: (0, rows.start),
+                    dims: (w, rows.len()),
+                })
+                .is_ok();
+            if !ok {
+                return false;
+            }
+        }
+        true
     }
 
     /// Says that text mode is taking over (an entry starts, a message is
@@ -121,6 +164,7 @@ impl Gfx {
     /// info, so the next blit sets our mode again whatever the info says.
     pub fn text_mode_used(&mut self) {
         self.sync.text_mode_used();
+        self.shown_valid = false;
     }
 
     /// Fills the whole screen with black.
@@ -131,6 +175,7 @@ impl Gfx {
             dest: (0, 0),
             dims: (w as usize, h as usize),
         });
+        self.shown_valid = false;
     }
 
     /// Switches back to our mode if it was changed, or always on the first
@@ -139,6 +184,8 @@ impl Gfx {
     fn restore_mode(&mut self) -> Option<ModeInfo> {
         let matches = mode_key(&self.gop.current_mode_info()) == self.key;
         if self.sync.needs_set_mode(matches) {
+            // Setting a mode clears the screen.
+            self.shown_valid = false;
             self.gop.set_mode(&self.mode?).ok()?;
         }
         let info = self.gop.current_mode_info();
