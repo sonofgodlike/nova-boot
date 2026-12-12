@@ -6,6 +6,7 @@
 //! 200, not \"big\""). It only words problems: whether a theme is valid is nova-render's answer.
 
 use crate::preview::PreviewProblem;
+use nova_render::motion::{EASINGS, MAX_COLUMNS, MAX_EFFECT_COLORS, MAX_ICON_SCALE, MAX_SPEED, MIN_SPEED};
 use nova_render::theme::{parse_theme, validate, Problem, Theme, MAX_FONTS, MAX_TEXT, MIN_TEXT};
 use serde_json::Value;
 
@@ -80,7 +81,7 @@ fn examine(json: &str) -> (Option<Value>, Vec<PreviewProblem>) {
         let message = format!("theme.json must hold one {{ }} group of settings, not {}", shown(&value));
         return (None, vec![PreviewProblem { path: String::new(), message }]);
     }
-    let defaults: Value = serde_json::from_str(DEFAULT_THEME).expect("the default theme is valid JSON");
+    let defaults = stand_in_defaults();
     let mut out: Vec<PreviewProblem> = Vec::new();
     // Wrong types and values, one at a time, until the theme deserialises.
     let mut theme = None;
@@ -137,6 +138,16 @@ fn examine(json: &str) -> (Option<Value>, Vec<PreviewProblem>) {
     (None, out)
 }
 
+/// The default theme, with a live background's defaults (motion.rs) where it has none, so a wrong
+/// value inside `background.effect` has a stand-in too.
+fn stand_in_defaults() -> Value {
+    let mut d: Value = serde_json::from_str(DEFAULT_THEME).expect("the default theme is valid JSON");
+    if d["background"]["effect"].is_null() {
+        d["background"]["effect"] = serde_json::json!({ "kind": "gradient", "speed": 100, "density": 50, "colors": [], "seed": 0 });
+    }
+    d
+}
+
 /// `menu.highlight.opacity` or `fonts[2].file` as keys.
 fn parse_path(path: &str) -> Vec<Key> {
     let mut keys = Vec::new();
@@ -190,6 +201,16 @@ fn fix(value: &mut Value, path: &str, defaults: &Value) -> bool {
             };
             set(value, &keys, Value::from(family))
         }
+        // Too many live background colours: the first ones are kept.
+        [Key::Field(a), Key::Field(b), Key::Field(c)] if a == "background" && b == "effect" && c == "colors" => {
+            match value["background"]["effect"]["colors"].as_array_mut() {
+                Some(colors) if colors.len() > MAX_EFFECT_COLORS => {
+                    colors.truncate(MAX_EFFECT_COLORS);
+                    true
+                }
+                _ => false,
+            }
+        }
         // A background with a bad file name: the fallback colour.
         [Key::Field(a), Key::Field(b)] if a == "background" && b == "image" => set(value, &keys, Value::Null),
         _ => stand_in(defaults, &keys, "").is_some_and(|v| set(value, &keys, v)),
@@ -241,6 +262,12 @@ fn set(v: &mut Value, keys: &[Key], new: Value) -> bool {
 /// like the first, the menu panel like the highlight, the countdown and hint like the title), or one
 /// of the type the error expected.
 fn stand_in(defaults: &Value, keys: &[Key], raw: &str) -> Option<Value> {
+    // A live background that is not a { } group at all: none.
+    if let [Key::Field(a), Key::Field(b)] = keys {
+        if a == "background" && b == "effect" {
+            return Some(Value::Null);
+        }
+    }
     let mut like: Vec<Key> = Vec::new();
     for k in keys {
         let k = match k {
@@ -315,11 +342,24 @@ fn wrong_value(keys: &[Key], raw: &str, found: &Value) -> String {
     if raw.starts_with("expected a colour") {
         return format!("must be a colour like #rrggbb, not {not}");
     }
+    if raw.starts_with("expected an easing name") {
+        let names: Vec<&str> = EASINGS.iter().map(|(n, _)| *n).collect();
+        return format!("must be one of: {}, or cubic-bezier(x1,y1,x2,y2), not {not}", names.join(", "));
+    }
     let need = match (parent, field) {
+        (_, "speed") => format!("a percentage from {MIN_SPEED} to {MAX_SPEED}"),
+        ("effect", "density") => "a number from 1 to 100".to_string(),
+        ("effect", "colors") => format!("a [ ] list of at most {MAX_EFFECT_COLORS} colours"),
+        ("effect", "seed") => "a whole number, 0 or more".to_string(),
+        ("idle", "amount") => "a number from 0 to 100".to_string(),
+        ("selected", "icon_scale") => format!("a percentage from 100 to {MAX_ICON_SCALE}"),
+        (_, "duration_ms" | "stagger_ms" | "period_ms") => "a whole number of milliseconds".to_string(),
+        ("menu", "columns") => format!("a number from 1 to {MAX_COLUMNS}"),
         (_, "opacity" | "dim") => "a number from 0 to 100".to_string(),
         (_, "size") => format!("a text size from {MIN_TEXT} to {MAX_TEXT}"),
         ("", "version") => "1".to_string(),
         (_, "color" | "selected_color") => "a colour like #rrggbb".to_string(),
+        ("", "animation") | ("background", "effect") => "a { } group of settings".to_string(),
         ("fonts" | "", "family") => "a font name in quotes".to_string(),
         (_, "file" | "image") | ("icons", _) => "a file name in quotes".to_string(),
         (_, "x" | "y" | "w" | "h") => "a { } group of settings".to_string(),
@@ -578,5 +618,75 @@ mod tests {
         assert!(!ps.is_empty());
         assert_plain(&ps);
         assert!(ps.iter().any(|(p, m)| p == "menu.panel.padding" && m == "is missing"), "{ps:?}");
+    }
+
+    /// A theme written before animations has none of their fields: valid, as nova-render reads it.
+    #[test]
+    fn theme_without_motion_fields_passes() {
+        let mut v = default_theme();
+        v.as_object_mut().unwrap().remove("animation");
+        v["background"].as_object_mut().unwrap().remove("effect");
+        v["menu"].as_object_mut().unwrap().remove("highlight_style");
+        v["menu"].as_object_mut().unwrap().remove("columns");
+        assert!(check(&v.to_string()).is_ok());
+        assert_eq!(repair(&v.to_string()).unwrap().1, []);
+    }
+
+    /// Every new setting, wrong, gets a plain message and a stand-in that nova-render accepts.
+    #[test]
+    fn motion_mistakes_in_plain_words_and_repaired() {
+        let mut v = default_theme();
+        v["animation"]["speed"] = json!(10);
+        v["animation"]["entrance"]["style"] = json!("spin");
+        v["animation"]["entrance"]["easing"] = json!("bouncy");
+        v["animation"]["highlight"]["duration_ms"] = json!(-1);
+        v["animation"]["selected"]["icon_scale"] = json!(300);
+        v["animation"]["idle"]["period_ms"] = json!(50);
+        v["animation"]["exit"]["easing"] = json!("cubic-bezier(2,0,1,1)");
+        v["menu"]["highlight_style"] = json!("glow");
+        v["menu"]["columns"] = json!(0);
+        v["background"]["effect"] = json!({ "kind": "fire", "speed": 1000, "density": "lots", "colors": ["#ffffff", "#ffffff", "#ffffff", "#ffffff", "#ffffff"] });
+        let ps = problems(&v);
+        assert_plain(&ps);
+        let get = |path: &str| ps.iter().find(|(p, _)| p == path).map(|(_, m)| m.as_str()).unwrap_or_else(|| panic!("{path} missing from {ps:?}"));
+        assert_eq!(get("animation.speed"), "must be a number from 25 to 400, not 10");
+        assert_eq!(get("animation.entrance.style"), "must be one of: none, fade, rise, slide (not \"spin\")");
+        assert!(get("animation.entrance.easing").starts_with("must be one of: linear, ease, "), "{}", get("animation.entrance.easing"));
+        assert!(get("animation.entrance.easing").ends_with("or cubic-bezier(x1,y1,x2,y2), not \"bouncy\""));
+        assert!(get("animation.exit.easing").ends_with("not \"cubic-bezier(2,0,1,1)\""));
+        assert_eq!(get("animation.highlight.duration_ms"), "must be a whole number of milliseconds, not -1");
+        assert_eq!(get("animation.selected.icon_scale"), "must be a number from 100 to 200, not 300");
+        assert_eq!(get("animation.idle.period_ms"), "must be a number from 200 to 65535, not 50");
+        assert_eq!(get("menu.highlight_style"), "must be one of: fill, outline, underline, bar (not \"glow\")");
+        assert_eq!(get("menu.columns"), "must be a number from 1 to 16, not 0");
+        assert_eq!(get("background.effect.kind"), "must be one of: gradient, starfield, matrix, snow (not \"fire\")");
+        assert_eq!(get("background.effect.density"), "must be a number from 1 to 100, not \"lots\"");
+        assert_eq!(get("background.effect.speed"), "must be a number from 25 to 400, not 1000");
+        assert_eq!(get("background.effect.colors"), "5 colours, at most 4 allowed");
+
+        let (json, _) = repair(&v.to_string()).unwrap();
+        let t = parse_theme(&json).unwrap_or_else(|p| panic!("repaired theme is not valid: {p:?}"));
+        let a = &t.animation;
+        assert_eq!((a.speed, a.selected.icon_scale, a.idle.period_ms, t.menu.columns), (100, 100, 2400, 4));
+        let e = t.background.effect.unwrap();
+        assert_eq!((e.speed, e.density, e.colors.len()), (100, 50, 4));
+    }
+
+    #[test]
+    fn effect_that_is_not_a_group_is_dropped() {
+        let mut v = default_theme();
+        v["background"]["effect"] = json!("snow");
+        let ps = problems(&v);
+        assert_eq!(ps, [("background.effect".to_string(), "must be a { } group of settings, not \"snow\"".to_string())]);
+        let (json, _) = repair(&v.to_string()).unwrap();
+        assert!(parse_theme(&json).unwrap().background.effect.is_none());
+        let mut v = default_theme();
+        v["background"]["effect"] = json!({ "speed": 100 });
+        assert_eq!(problems(&v), [("background.effect.kind".to_string(), "is missing".to_string())]);
+        assert!(parse_theme(&repair(&v.to_string()).unwrap().0).is_ok());
+        let mut v = default_theme();
+        v["animation"] = json!(5);
+        assert_eq!(problems(&v), [("animation".to_string(), "must be a { } group of settings, not 5".to_string())]);
+        assert!(parse_theme(&repair(&v.to_string()).unwrap().0).is_ok());
     }
 }

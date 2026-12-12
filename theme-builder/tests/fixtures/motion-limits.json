@@ -1,0 +1,68 @@
+{
+  "minSpeed": 25,
+  "maxSpeed": 400,
+  "maxDurationMs": 10000,
+  "maxStaggerMs": 1000,
+  "maxDistance": 1000,
+  "minPeriodMs": 200,
+  "maxPeriodMs": 65535,
+  "maxIconScale": 200,
+  "maxEffectColors": 4,
+  "maxColumns": 16,
+  "easings": {
+    "linear": [
+      0,
+      0,
+      1000,
+      1000
+    ],
+    "ease": [
+      250,
+      100,
+      250,
+      1000
+    ],
+    "ease-in": [
+      420,
+      0,
+      1000,
+      1000
+    ],
+    "ease-out": [
+      0,
+      0,
+      580,
+      1000
+    ],
+    "ease-in-out": [
+      420,
+      0,
+      580,
+      1000
+    ],
+    "ease-in-cubic": [
+      320,
+      0,
+      670,
+      0
+    ],
+    "ease-out-cubic": [
+      330,
+      1000,
+      680,
+      1000
+    ],
+    "ease-out-quint": [
+      220,
+      1000,
+      360,
+      1000
+    ],
+    "ease-out-back": [
+      340,
+      1560,
+      640,
+      1000
+    ]
+  }
+}

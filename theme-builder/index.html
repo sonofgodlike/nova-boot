@@ -29,6 +29,7 @@
         <button id="top-new" type="button">New</button>
         <button id="top-open" type="button">Open</button>
         <button id="top-font" type="button">Add font…</button>
+        <select id="top-presets" aria-label="Presets" title="Complete looks; your fonts, background image and icons stay"></select>
         <button id="top-save" type="button" title="Ctrl+S">Save</button>
         <button id="top-export" type="button">Export</button>
         <label class="secondary">Preview size <select id="preview-size"></select></label>
@@ -41,6 +42,14 @@
         <ul id="element-list"></ul>
       </aside>
       <main class="stage">
+        <div class="playbar" role="toolbar" aria-label="Animation">
+          <button id="anim-play" type="button" aria-pressed="true" title="Play or pause the animations">Pause</button>
+          <button id="anim-replay" type="button" title="Show the menu appearing again">Replay entrance</button>
+          <button id="anim-launch" type="button" title="Show what happens when an entry is started (Enter)">Preview launch</button>
+          <span class="secondary hint-keys">Arrow keys or a click choose an entry; Alt+arrows move the selected element.</span>
+          <span class="spacer"></span>
+          <span id="anim-rate" class="secondary" aria-live="off"></span>
+        </div>
         <canvas id="preview" aria-label="Boot screen preview"></canvas>
       </main>
       <aside class="panel properties">

@@ -1,4 +1,5 @@
-// The theme file format, mirroring `bootloader/nova-render/src/theme.rs` field for field.
+// The theme file format, mirroring `bootloader/nova-render/src/theme.rs` and `motion.rs` field for
+// field.
 // The Rust tests in src-tauri check tests/fixtures/*.json (generated from this file) against
 // nova-render, so the two cannot drift apart unnoticed.
 
@@ -20,7 +21,26 @@ export type Rgb = string;
 
 export type Fit = "fill" | "fit" | "stretch" | "center";
 export type Align = "left" | "center" | "right";
-export type MenuLayout = "list" | "row";
+export type MenuLayout = "list" | "row" | "grid";
+export type HighlightStyle = "fill" | "outline" | "underline" | "bar";
+export type EntranceStyle = "none" | "fade" | "rise" | "slide";
+export type IdleStyle = "none" | "breathe";
+export type ExitStyle = "none" | "fade" | "zoom";
+export type EffectKind = "gradient" | "starfield" | "matrix" | "snow";
+/** One of `EASINGS`' names, or `"cubic-bezier(x1,y1,x2,y2)"` (x in 0..1, y in -2..3). */
+export type Easing = string;
+
+/** A procedural live background (`Effect` in motion.rs). */
+export interface Effect {
+  kind: EffectKind;
+  /** Percent, 25-400. */
+  speed: number;
+  /** How many stars, flakes or columns: 1-100. */
+  density: number;
+  /** Up to 4; empty uses the effect's own colours. */
+  colors: Rgb[];
+  seed: number;
+}
 
 export interface Background {
   image: string | null;
@@ -28,6 +48,8 @@ export interface Background {
   color: Rgb;
   /** 0-100 */
   dim: number;
+  /** A live background; `null` for none. */
+  effect: Effect | null;
 }
 
 export interface FontRef {
@@ -57,6 +79,9 @@ export interface Menu {
   panel: Box | null;
   icon_size: number;
   show_icons: boolean;
+  highlight_style: HighlightStyle;
+  /** Items per row in the grid layout, 1-16. */
+  columns: number;
 }
 
 export interface TextEl {
@@ -79,6 +104,20 @@ export interface Theme {
   hint: TextEl | null;
   /** Icon class (one of `LIMITS.iconClasses`) to image file name. */
   icons: Record<string, string>;
+  animation: Animation;
+}
+
+export interface Animation {
+  /** Percent; 200 plays everything twice as fast, the live background too. */
+  speed: number;
+  entrance: { style: EntranceStyle; duration_ms: number; stagger_ms: number; distance: number; easing: Easing };
+  /** The highlight gliding to the new item; 0 ms jumps. */
+  highlight: { duration_ms: number; easing: Easing };
+  /** The selected icon growing to `icon_scale` percent (100-200). */
+  selected: { icon_scale: number; duration_ms: number; easing: Easing };
+  /** `amount`: percent of the highlight's opacity swung (0-100). */
+  idle: { style: IdleStyle; period_ms: number; amount: number };
+  exit: { style: ExitStyle; duration_ms: number; easing: Easing };
 }
 
 /** One menu entry as the preview shows it (`ViewEntry` in scene.rs). */
@@ -105,6 +144,50 @@ export const LIMITS = {
   maxFontBytes: 20 * 1024 * 1024,
 } as const;
 
+/** The limits in motion.rs. */
+export const MOTION_LIMITS = {
+  minSpeed: 25,
+  maxSpeed: 400,
+  maxDurationMs: 10000,
+  maxStaggerMs: 1000,
+  maxDistance: 1000,
+  minPeriodMs: 200,
+  maxPeriodMs: 65535,
+  maxIconScale: 200,
+  maxEffectColors: 4,
+  maxColumns: 16,
+} as const;
+
+/** The easing presets of motion.rs: control points in thousandths `[x1, y1, x2, y2]`. */
+export const EASINGS: Readonly<Record<string, readonly [number, number, number, number]>> = {
+  linear: [0, 0, 1000, 1000],
+  ease: [250, 100, 250, 1000],
+  "ease-in": [420, 0, 1000, 1000],
+  "ease-out": [0, 0, 580, 1000],
+  "ease-in-out": [420, 0, 580, 1000],
+  "ease-in-cubic": [320, 0, 670, 0],
+  "ease-out-cubic": [330, 1000, 680, 1000],
+  "ease-out-quint": [220, 1000, 360, 1000],
+  "ease-out-back": [340, 1560, 640, 1000],
+};
+
+/** Animation settings that change nothing: what a theme without `animation` gets (motion.rs defaults). */
+export function defaultAnimation(): Animation {
+  return {
+    speed: 100,
+    entrance: { style: "none", duration_ms: 320, stagger_ms: 45, distance: 24, easing: "ease-out-cubic" },
+    highlight: { duration_ms: 0, easing: "ease-out-cubic" },
+    selected: { icon_scale: 100, duration_ms: 160, easing: "ease-out-cubic" },
+    idle: { style: "none", period_ms: 2400, amount: 25 },
+    exit: { style: "none", duration_ms: 350, easing: "ease-in-cubic" },
+  };
+}
+
+/** A new live background of `kind` with motion.rs' defaults. */
+export function defaultEffect(kind: EffectKind): Effect {
+  return { kind, speed: 100, density: 50, colors: [], seed: 0 };
+}
+
 /** The bundled font every new theme starts with. */
 export const DEFAULT_FONT: FontRef = { file: "DejaVuSans.ttf", family: "DejaVu Sans" };
 
@@ -115,7 +198,7 @@ export function defaultTheme(backgroundFile: string): Theme {
   const family = DEFAULT_FONT.family;
   return {
     version: 1,
-    background: { image: backgroundFile, fit: "fill", color: "#000000", dim: 0 },
+    background: { image: backgroundFile, fit: "fill", color: "#000000", dim: 0, effect: null },
     fonts: [{ ...DEFAULT_FONT }],
     menu: {
       rect: { x: at(30), y: at(35), w: at(40), h: at(40) },
@@ -130,12 +213,46 @@ export function defaultTheme(backgroundFile: string): Theme {
       panel: null,
       icon_size: 32,
       show_icons: true,
+      highlight_style: "fill",
+      columns: 4,
     },
     title: { text: "Choose a system", x: at(50), y: at(20), font: family, size: 36, color: "#ffffff", align: "center" },
     countdown: { text: "Starting in %d s", x: at(50), y: at(80), font: family, size: 20, color: "#ffffff", align: "center" },
     hint: null,
     icons: {},
+    animation: defaultAnimation(),
   };
+}
+
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** `value` with every field of `defaults` it lacks filled in, recursively through groups. */
+function filled<T>(value: unknown, defaults: T): T {
+  if (!isObject(value) || !isObject(defaults)) return (value === undefined ? defaults : value) as T;
+  const out: Record<string, unknown> = { ...value };
+  for (const [k, d] of Object.entries(defaults)) out[k] = filled(value[k], d);
+  return out as T;
+}
+
+/**
+ * A theme as nova-render reads it: fields added since the theme was written (animation, live
+ * background, highlight style, grid columns) get their defaults, which change nothing, as
+ * theme.rs does with `#[serde(default)]`. `theme` must already be valid apart from those.
+ */
+export function withDefaults(theme: Theme): Theme {
+  const t = structuredClone(theme);
+  t.background.effect = t.background.effect === undefined || t.background.effect === null ? null : filled(t.background.effect, defaultEffect(t.background.effect.kind));
+  t.menu.highlight_style ??= "fill";
+  t.menu.columns ??= 4;
+  t.background.image ??= null;
+  t.menu.panel ??= null;
+  t.title ??= null;
+  t.countdown ??= null;
+  t.hint ??= null;
+  t.fonts ??= [];
+  t.icons ??= {};
+  t.animation = filled(t.animation, defaultAnimation());
+  return t;
 }
 
 /** The sample entries the preview shows until the user edits them. */

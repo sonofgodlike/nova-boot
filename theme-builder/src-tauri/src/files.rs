@@ -34,6 +34,8 @@ pub const LICENCE: &str = "DejaVu-LICENSE.txt";
 pub const WORKING_MARKER: &str = ".in-use";
 const DEFAULT_FONT_FILE: &str = "DejaVuSans.ttf";
 const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg"];
+/// A background may also be a GIF, which is converted to an animated PNG when it is added.
+const BACKGROUND_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "gif"];
 const FONT_EXTENSIONS: &[&str] = &["ttf", "otf"];
 
 /// Refuses UNC and device paths (`\\server`, `//server`, `\\?\`, `\\.\`, `\??\`) and relative paths.
@@ -205,13 +207,14 @@ fn relative_name(dir: &Path, path: &Path) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("/"))
 }
 
-/// Copies `source` (an image or font the user picked) into `dir/images` or `dir/fonts` under a
-/// name not used yet there, and returns that name as the theme refers to it. A file already inside
-/// `dir` is used where it is.
-pub fn add_to(dir: &Path, source: &Path, kind: &str) -> Result<AddedFile, String> {
-    let (sub, extensions, limit, what) = match kind {
-        "image" => ("images", IMAGE_EXTENSIONS, MAX_IMAGE_BYTES, "a PNG or JPEG image"),
-        "font" => ("fonts", FONT_EXTENSIONS, MAX_FONT_BYTES, "a .ttf or .otf font"),
+/// The bytes to put in the theme folder for `source`, an image (`kind` "image"), background image
+/// ("background": a GIF too, converted to an animated PNG) or font ("font") the user picked, and the
+/// file name to give them: a converted GIF is named `.png`. For a font, also its family name.
+fn prepare(source: &Path, kind: &str) -> Result<(String, Vec<u8>, Option<String>, bool), String> {
+    let (extensions, limit, what) = match kind {
+        "image" => (IMAGE_EXTENSIONS, MAX_IMAGE_BYTES, "a PNG or JPEG image"),
+        "background" => (BACKGROUND_EXTENSIONS, MAX_IMAGE_BYTES, "a PNG, JPEG or GIF image"),
+        "font" => (FONT_EXTENSIONS, MAX_FONT_BYTES, "a .ttf or .otf font"),
         _ => return Err(format!("unknown kind of file \"{kind}\"")),
     };
     let name = file_name(source)?;
@@ -221,6 +224,12 @@ pub fn add_to(dir: &Path, source: &Path, kind: &str) -> Result<AddedFile, String
     if !name.chars().all(fat_can_hold) {
         return Err(format!("{name} has a character the boot drive cannot use in a file name; rename it first"));
     }
+    if has_extension(source, &["gif"]) {
+        let gif = read_limited(source, crate::convert::MAX_GIF_BYTES as u64)?;
+        let png = catch_unwind(|| crate::convert::gif_to_png(name, &gif)).unwrap_or_else(|_| Err(format!("{name} is damaged or not a GIF image")))?;
+        check_image(name, &png)?;
+        return Ok((format!("{}.png", stem(name)), png, None, true));
+    }
     let bytes = read_limited(source, limit as u64)?;
     let family = if kind == "font" {
         Some(font_name(name, &bytes)?.unwrap_or_else(|| stem(name).to_string()))
@@ -228,14 +237,25 @@ pub fn add_to(dir: &Path, source: &Path, kind: &str) -> Result<AddedFile, String
         check_image(name, &bytes)?;
         None
     };
-    if let Some(file) = relative_name(dir, source) {
-        return Ok(AddedFile { file, family });
+    Ok((name.to_string(), bytes, family, false))
+}
+
+/// Copies `source` (an image or font the user picked) into `dir/images` or `dir/fonts` under a
+/// name not used yet there, and returns that name as the theme refers to it. A file already inside
+/// `dir` is used where it is, unless it is a GIF, which is converted (see [`prepare`]).
+pub fn add_to(dir: &Path, source: &Path, kind: &str) -> Result<AddedFile, String> {
+    let (name, bytes, family, converted) = prepare(source, kind)?;
+    if !converted {
+        if let Some(file) = relative_name(dir, source) {
+            return Ok(AddedFile { file, family });
+        }
     }
+    let sub = if kind == "font" { "fonts" } else { "images" };
     let folder = dir.join(sub);
     std::fs::create_dir_all(&folder).map_err(|e| format!("cannot create {}: {e}", display(&folder)))?;
-    let (stem, ext) = (stem(name), Path::new(name).extension().and_then(|e| e.to_str()).unwrap_or_default());
+    let (stem, ext) = (stem(&name), Path::new(&name).extension().and_then(|e| e.to_str()).unwrap_or_default());
     for n in 1..10_000 {
-        let candidate = if n == 1 { name.to_string() } else { format!("{stem}-{n}.{ext}") };
+        let candidate = if n == 1 { name.clone() } else { format!("{stem}-{n}.{ext}") };
         let dest = folder.join(&candidate);
         match std::fs::OpenOptions::new().write(true).create_new(true).open(&dest) {
             Ok(mut f) => {
@@ -260,17 +280,13 @@ fn stem(name: &str) -> &str {
 /// A new theme in the empty working folder `work`: the default theme over a copy of `background`,
 /// with the bundled font and its licence from `resources`.
 pub fn create_theme(work: &Path, background: &Path, resources: &Path) -> Result<NewTheme, String> {
-    // Check the image before making anything.
-    let name = file_name(background)?;
-    if !has_extension(background, IMAGE_EXTENSIONS) {
-        return Err(format!("{name} is not a PNG or JPEG image"));
-    }
-    check_image(name, &read_limited(background, MAX_IMAGE_BYTES as u64)?)?;
+    // Check (and for a GIF, convert) the image before making anything.
+    prepare(background, "background")?;
     std::fs::create_dir_all(work).map_err(|e| format!("cannot create the working folder {}: {e}", display(work)))?;
     for f in [DEFAULT_FONT_FILE, LICENCE] {
         std::fs::copy(resources.join(f), work.join(f)).map_err(|e| format!("cannot copy the app's {f}: {e}"))?;
     }
-    let added = add_to(work, background, "image")?;
+    let added = add_to(work, background, "background")?;
     let mut theme: Value = serde_json::from_str(DEFAULT_THEME).expect("the default theme is valid JSON");
     theme["background"]["image"] = Value::from(added.file);
     let theme_json = format!("{}\n", serde_json::to_string_pretty(&theme).expect("JSON values serialise"));
@@ -583,7 +599,7 @@ fn lock(picked: &Mutex<Picked>) -> std::sync::MutexGuard<'_, Picked> {
     picked.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Shows one of the app's dialogs and remembers what the user picked: `kind` "image" or "font"
+/// Shows one of the app's dialogs and remembers what the user picked: `kind` "image", "background" or "font"
 /// (a file), "theme" (a theme folder to open) or "target" (a folder to save or export into).
 /// `None` when the dialog was cancelled.
 #[tauri::command]
@@ -594,6 +610,7 @@ pub async fn pick(app: tauri::AppHandle, picked: tauri::State<'_, Mutex<Picked>>
     }
     let chosen = match kind.as_str() {
         "image" => d.set_title("Choose an image").add_filter("Images (PNG, JPEG)", IMAGE_EXTENSIONS).blocking_pick_file(),
+        "background" => d.set_title("Choose a background").add_filter("Images (PNG, JPEG, GIF)", BACKGROUND_EXTENSIONS).blocking_pick_file(),
         "font" => d.set_title("Choose a font").add_filter("Fonts (TTF, OTF)", FONT_EXTENSIONS).blocking_pick_file(),
         "theme" => d.set_title("Open a theme folder").blocking_pick_folder(),
         "target" => d.set_title("Choose a folder for the theme").blocking_pick_folder(),
@@ -1233,6 +1250,89 @@ mod tests {
         assert!(cli[header.len()..] == rgb[..], "nova-render-cli and the preview differ");
         // Not a blank frame: the background and text were drawn.
         assert!(rgb.chunks(3).any(|p| p == [255, 255, 255]));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A two-frame GIF, red then blue, 8x6.
+    fn red_blue_gif(path: &Path) {
+        let mut out = Vec::new();
+        {
+            let mut e = gif::Encoder::new(&mut out, 8, 6, &[]).unwrap();
+            for colour in [[255u8, 0, 0, 255], [0, 0, 255, 255]] {
+                let mut rgba: Vec<u8> = colour.repeat(48);
+                let mut f = gif::Frame::from_rgba_speed(8, 6, &mut rgba, 10);
+                f.delay = 25;
+                e.write_frame(&f).unwrap();
+            }
+        }
+        std::fs::write(path, out).unwrap();
+    }
+
+    /// A GIF background is converted to an animated PNG in the theme folder; an icon must still be
+    /// a PNG or JPEG.
+    #[test]
+    fn gif_background_becomes_an_animated_png() {
+        let root = tmp("gif");
+        let (work, _) = new_theme(&root);
+        let gif = root.join("waves.gif");
+        red_blue_gif(&gif);
+        let added = add_to(&work, &gif, "background").unwrap();
+        assert_eq!(added, AddedFile { file: "images/waves.png".into(), family: None });
+        let clip = nova_render::assets::decode_clip(&read(&work.join("images/waves.png")), Rgb(0, 0, 0)).unwrap();
+        assert_eq!((clip.frames.len(), clip.delays_ms.clone()), (2, vec![250, 250]));
+        // Added again: another name, the first kept.
+        assert_eq!(add_to(&work, &gif, "background").unwrap().file, "images/waves-2.png");
+        assert!(add_to(&work, &gif, "image").unwrap_err().contains("not a PNG or JPEG"));
+        // A GIF inside the theme folder is converted too, not used as it is.
+        std::fs::copy(&gif, work.join("inside.gif")).unwrap();
+        assert_eq!(add_to(&work, &work.join("inside.gif"), "background").unwrap().file, "images/inside.png");
+        // A new theme can start from a GIF.
+        let t = create_theme(&root.join("from-gif"), &gif, &resources()).unwrap();
+        assert!(t.theme_json.contains("\"images/waves.png\""));
+        // A broken GIF is refused in words, nothing written.
+        let bad = root.join("bad.gif");
+        std::fs::write(&bad, "GIF89a no").unwrap();
+        assert_eq!(add_to(&work, &bad, "background").unwrap_err(), "bad.gif is damaged or not a GIF image");
+        assert!(!work.join("images/bad.png").exists());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// The exported folder, loaded as the bootloader loads it, draws the same frame as the app's
+    /// preview at the same moment: an animated background, a live effect and every animation.
+    #[test]
+    fn exported_animated_theme_matches_preview_at_the_same_time() {
+        let root = tmp("export-anim");
+        let (work, json) = new_theme(&root);
+        let gif = root.join("waves.gif");
+        red_blue_gif(&gif);
+        let bg = add_to(&work, &gif, "background").unwrap().file;
+        let json = edit(&json, |v| {
+            v["background"]["image"] = json!(bg);
+            v["background"]["effect"] = json!({ "kind": "snow", "speed": 150, "density": 80, "colors": ["#ffffff"], "seed": 3 });
+            v["menu"]["highlight_style"] = json!("outline");
+            v["animation"] = json!({ "speed": 120, "entrance": { "style": "rise", "duration_ms": 600 }, "highlight": { "duration_ms": 300 },
+                                     "selected": { "icon_scale": 130 }, "idle": { "style": "breathe" }, "exit": { "style": "zoom" } });
+        });
+        let target = root.join("out");
+        std::fs::create_dir_all(&target).unwrap();
+        assert_eq!(export_to(&work, &json, &target, false, &resources()).unwrap(), done());
+        let entries: Vec<ViewEntry> = ["A", "B", "C"].map(|t| ViewEntry { title: t.into(), icon: None }).into();
+        let exported = check(&std::fs::read_to_string(target.join("theme.json")).unwrap()).unwrap();
+        let (assets, problems) = Assets::load(&exported, &|n: &str| read_file(&target, n));
+        assert_eq!(problems, []);
+        let mut cache = crate::preview::PreviewCache::default();
+        for (now, from, selected_at, launched_at) in [(100, 1, 0, None), (400, 0, 250, None), (5000, 0, 250, Some(4900))] {
+            let m = crate::preview::MotionArgs { now, shown_at: 0, selected_at, from, launched_at };
+            let app = crate::preview::render_at(&mut cache, &json, &work, &entries, 1, Some(5), 320, 180, Some(m), Some((9, 30)), false).unwrap();
+            let animator = nova_render::anim::Animator { shown_at: 0, selected: 1, from, selected_at, launched_at };
+            let pose = animator.pose(&exported, now);
+            let mut out = Canvas::new(0, 0, Rgb(0, 0, 0));
+            let view = MenuView { entries: &entries, selected: 1, countdown: Some(5), pose: Some(&pose), clock: Some((9, 30)) };
+            Frame::new(&exported, &assets, 320, 180).render(&exported, &assets, &view, &mut out);
+            let boot: Vec<u8> = out.pixels.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8, 255]).collect();
+            assert!(app.rgba == boot, "differs at {now} ms");
+            assert!(app.busy);
+        }
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

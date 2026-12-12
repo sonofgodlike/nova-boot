@@ -8,6 +8,7 @@ import {
   defaultTextEl,
   editEntries,
   elementBox,
+  entryAt,
   folderName,
   frameScale,
   handleAt,
@@ -15,6 +16,7 @@ import {
   isDirty,
   measurerFrom,
   moveElement,
+  moveSelection,
   PREVIEW_COUNTDOWN,
   problemLines,
   resizeRect,
@@ -24,6 +26,7 @@ import {
   toFramePoint,
   toPercent,
   uniqueFamily,
+  type ArrowKey,
   type ElementId,
   type EntryEdit,
   type Handle,
@@ -31,16 +34,39 @@ import {
   type TextMeasurer,
 } from "./editor";
 import {
+  defaultEffect,
   defaultEntries,
+  EASINGS,
   LIMITS,
+  MOTION_LIMITS,
   PREVIEW_SIZES,
+  withDefaults,
   type Box,
+  type Effect,
+  type EffectKind,
   type Len,
   type Problem,
   type TextEl,
   type Theme,
   type ViewEntry,
 } from "./model";
+import {
+  bezierText,
+  clampPoint,
+  EASING_NAMES,
+  launch,
+  motionArgs,
+  newClock,
+  parseEasing,
+  pause,
+  replay,
+  resume,
+  selectionChanged,
+  usesClock,
+  type Bezier,
+  type Clock,
+} from "./motion";
+import { applyPreset, PRESETS } from "./presets";
 
 /** What the editor shows: the theme, the folder its files are in, and the sample menu. */
 interface Session {
@@ -60,8 +86,12 @@ interface Session {
   size: readonly [number, number];
   /** Element selected in the left list or on the canvas. */
   element: ElementId;
-  /** Text elements and the menu panel as they were when switched off, to restore when switched on. */
-  stash: { title?: TextEl; countdown?: TextEl; hint?: TextEl; panel?: Box };
+  /** Text elements, the menu panel and the live background as they were when switched off, to restore when switched on. */
+  stash: { title?: TextEl; countdown?: TextEl; hint?: TextEl; panel?: Box; effect?: Effect };
+  /** The preview's animation clock (motion.ts). */
+  clock: Clock;
+  /** The theme as it was before the first preset was applied, until the theme is saved. */
+  beforePreset: Theme | null;
 }
 
 /** Smallest menu width/height a resize leaves, in frame pixels. */
@@ -86,7 +116,7 @@ function message(e: unknown): string {
 // ---------------------------------------------------------------------------------------------
 // Files: the backend shows the dialogs and only uses what was picked in them (files.rs).
 
-type DialogKind = "image" | "font" | "theme" | "target";
+type DialogKind = "image" | "background" | "font" | "theme" | "target";
 
 /** Shows one of the app's file dialogs; `null` when cancelled. */
 function pick(kind: DialogKind): Promise<string | null> {
@@ -145,10 +175,11 @@ async function discardChanges(): Promise<boolean> {
 
 async function newTheme(): Promise<void> {
   if (!(await discardChanges())) return;
-  const background = await pick("image");
+  const background = await pick("background");
   if (!background) return;
+  say("Adding the background…");
   const t = await invoke<NewTheme>("new_theme", { background });
-  showEditor(JSON.parse(t.themeJson) as Theme, t.dir, "New theme", null);
+  showEditor(withDefaults(JSON.parse(t.themeJson) as Theme), t.dir, "New theme", null);
   say("New theme. Save it to choose the folder it lives in.");
 }
 
@@ -161,7 +192,8 @@ async function openTheme(): Promise<void> {
     say([`${folderName(o.dir)} cannot be opened:`, ...problemLines(o.problems)].join("\n"));
     return;
   }
-  const theme = JSON.parse(o.themeJson) as Theme;
+  // Settings added since the theme was written get their defaults, which change nothing.
+  const theme = withDefaults(JSON.parse(o.themeJson) as Theme);
   // A repaired theme starts with unsaved changes: nothing is written until the user saves.
   const saved = o.problems.length > 0 ? o.originalJson : themeJson(theme);
   showEditor(theme, o.dir, folderName(o.dir), o.dir, saved, o.problems);
@@ -207,6 +239,8 @@ async function save(): Promise<void> {
   s.saved = json;
   s.name = folderName(target);
   s.openProblems = [];
+  s.beforePreset = null;
+  showPresets();
   showName();
   say(r.missing.length > 0 ? `Saved to ${target}, without these files, which were missing: ${r.missing.join(", ")}` : `Saved to ${target}`);
   requestPreview();
@@ -230,7 +264,7 @@ async function exportTheme(): Promise<void> {
 }
 
 /** Copies a picked image or font into the theme's folder; `null` when the dialog was cancelled. */
-async function addFile(s: Session, kind: "image" | "font"): Promise<AddedFile | null> {
+async function addFile(s: Session, kind: "image" | "background" | "font"): Promise<AddedFile | null> {
   const source = await pick(kind);
   if (!source) return null;
   return invoke<AddedFile>("add_file", { dir: s.dir, source, kind });
@@ -255,9 +289,13 @@ async function addFont(): Promise<void> {
 async function setBackground(): Promise<void> {
   const s = session;
   if (!s) return;
-  const added = await addFile(s, "image");
-  if (!added || session !== s) return;
+  const source = await pick("background");
+  if (!source) return;
+  if (/\.gif$/i.test(source)) say("Converting the GIF to an animated PNG…");
+  const added = await invoke<AddedFile>("add_file", { dir: s.dir, source, kind: "background" });
+  if (session !== s) return;
   s.theme.background.image = added.file;
+  if (/\.gif$/i.test(source)) say(`The GIF was converted to ${added.file}, an animated PNG the boot screen can play.`);
   renderProperties();
   changed();
 }
@@ -307,7 +345,59 @@ export function startApp(): void {
     requestPreview();
   });
 
+  const presets = el<HTMLSelectElement>("top-presets");
+  presets.addEventListener("change", () => {
+    const id = presets.value;
+    presets.selectedIndex = 0;
+    if (id) run(() => choosePreset(id))();
+  });
+  showPresets();
+
+  el("anim-play").addEventListener("click", togglePlay);
+  el("anim-replay").addEventListener("click", replayEntrance);
+  el("anim-launch").addEventListener("click", previewLaunch);
+
   wireCanvas();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Presets: complete looks (presets.ts). The theme before the first one is kept until saving.
+
+/** The Presets list: a heading, every look, and a way back while there is one. */
+function showPresets(): void {
+  const list = el<HTMLSelectElement>("top-presets");
+  const back = session?.beforePreset ? [new Option("Restore the look before presets", "restore")] : [];
+  const heading = new Option("Presets…", "");
+  heading.disabled = true;
+  list.replaceChildren(heading, ...PRESETS.map((p) => new Option(`${p.name}: ${p.about}`, p.id)), ...back);
+  list.selectedIndex = 0;
+}
+
+async function choosePreset(id: string): Promise<void> {
+  const s = session;
+  if (!s) return;
+  if (id === "restore") {
+    if (!s.beforePreset) return;
+    s.theme = s.beforePreset;
+    s.beforePreset = null;
+    say("The look from before the presets is back.");
+  } else {
+    const preset = PRESETS.find((p) => p.id === id);
+    if (!preset) return;
+    const question =
+      `Apply the "${preset.name}" look? It replaces the menu, text styles, background colour and live effect, and the animation settings. ` +
+      "Your fonts, background image, icons and texts stay. Until you save, Presets > Restore brings back the current look.";
+    if (dirty() && !(await ask(question, { title: "Apply a preset", kind: "warning", okLabel: "Apply", cancelLabel: "Cancel" }))) return;
+    if (session !== s) return;
+    s.beforePreset ??= structuredClone(s.theme);
+    s.theme = applyPreset(s.theme, preset);
+    say(`Applied "${preset.name}". Presets > Restore brings back the look from before, until you save.`);
+  }
+  s.clock = replay(s.clock, s.selected, performance.now());
+  showPresets();
+  renderElementList();
+  renderProperties();
+  changed();
 }
 
 /** The theme's name in the top bar, marked while it has unsaved changes. */
@@ -350,8 +440,12 @@ function showEditor(theme: Theme, dir: string, name: string, savedTo: string | n
     size: PREVIEW_SIZES[0],
     element: "menu",
     stash: {},
+    clock: newClock(performance.now(), 0),
+    beforePreset: null,
   };
   lastFrame = null;
+  showPresets();
+  showPlaying();
   el<HTMLSelectElement>("preview-size").selectedIndex = 0;
   showName();
   showProblems([]);
@@ -389,6 +483,7 @@ function renderElementList(): void {
     ["title", "Title", s.theme.title !== null],
     ["countdown", "Countdown", s.theme.countdown !== null],
     ["hint", "Hint", s.theme.hint !== null],
+    ["animation", "Animation", true],
   ];
   const list = el("element-list");
   list.replaceChildren(
@@ -411,6 +506,8 @@ function renderElementList(): void {
 
 /** The last preview frame, kept so the selection outline can be redrawn over it without a render. */
 let lastFrame: ImageData | null = null;
+/** 1, or 0.5 while the preview plays at half size. */
+let lastScale = 1;
 
 let measureCtx: CanvasRenderingContext2D | null = null;
 
@@ -441,8 +538,9 @@ function drawCanvas(): void {
   const canvas = el<HTMLCanvasElement>("preview");
   if (!session || !lastFrame) return;
   const [w, h] = session.size;
+  const [fw, fh] = [Math.floor(w * lastScale), Math.floor(h * lastScale)];
   // A size switch is waiting for its frame: the old frame stays until it arrives.
-  if (lastFrame.width !== w || lastFrame.height !== h || canvas.width !== w || canvas.height !== h) return;
+  if (lastFrame.width !== fw || lastFrame.height !== fh || canvas.width !== fw || canvas.height !== fh) return;
   const ctx = canvas.getContext("2d")!;
   ctx.putImageData(lastFrame, 0, 0);
   const box = elementBox(session.theme, session.size, session.element, measure);
@@ -450,6 +548,8 @@ function drawCanvas(): void {
   // Line widths are in frame pixels; the frame is scaled to fit, so divide by the scale.
   const px = 1 / frameScale(frameView(canvas), session.size);
   ctx.save();
+  // Outlines are worked out in full-size frame pixels.
+  ctx.setTransform(lastScale, 0, 0, lastScale, 0, 0);
   ctx.lineWidth = 3 * px;
   ctx.strokeStyle = "#000";
   ctx.strokeRect(box.x, box.y, box.w, box.h);
@@ -507,6 +607,9 @@ function wireCanvas(): void {
     const [x, y] = point(e);
     const handle = handleUnder(x, y);
     const id = handle ? "menu" : (hitTest(session.theme, session.size, x, y, measure) ?? "background");
+    // A click on a menu entry chooses it, as the arrow keys do on the boot screen.
+    const entry = handle ? null : entryAt(session.theme, session.size, session.entries.length, session.selected, x, y);
+    if (entry !== null) chooseEntry(entry);
     if (id !== session.element) select(id);
     if (id === "background") return;
     canvas.setPointerCapture(e.pointerId);
@@ -572,6 +675,22 @@ function wireCanvas(): void {
 
   canvas.addEventListener("keydown", (e) => {
     if (!session) return;
+    const s = session;
+    if (e.key === "Enter" && !e.altKey && !e.ctrlKey) {
+      e.preventDefault();
+      previewLaunch();
+      return;
+    }
+    const arrow = ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.key);
+    // Plain arrows choose an entry as on the boot screen; Alt+arrows nudge the selected element.
+    if (arrow && !e.altKey && !e.ctrlKey && !e.metaKey) {
+      e.preventDefault();
+      if (!drag) chooseEntry(moveSelection(s.theme, s.size, s.entries.length, s.selected, e.key as ArrowKey));
+      return;
+    }
+    if (!e.altKey) return;
+    // Alt+Left would otherwise go back a page in the webview.
+    if (arrow) e.preventDefault();
     const step = e.shiftKey ? 10 : 1;
     const delta: Record<string, [number, number]> = {
       ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step],
@@ -718,6 +837,7 @@ function renderProperties(): void {
         row("Fit", selectInput(["fill", "fit", "stretch", "center"], bg.fit, (v) => (bg.fit = v as typeof bg.fit))),
         row("Colour", colourInput(bg.color, (v) => (bg.color = v))),
         row("Dim %", intInput(bg.dim, 0, 100, (v) => (bg.dim = v))),
+        ...effectFields(s),
       );
       break;
     }
@@ -729,7 +849,11 @@ function renderProperties(): void {
         row("Y", ...lenInputs(() => r().y, (l) => (r().y = l))),
         row("Width", ...lenInputs(() => r().w, (l) => (r().w = l))),
         row("Height", ...lenInputs(() => r().h, (l) => (r().h = l))),
-        row("Layout", selectInput(["list", "row"], m.layout, (v) => (m.layout = v as typeof m.layout))),
+        row("Layout", selectInput(["list", "row", "grid"], m.layout, (v) => {
+          m.layout = v as typeof m.layout;
+          renderProperties();
+        })),
+        ...(m.layout === "grid" ? [row("Columns", intInput(m.columns, 1, MOTION_LIMITS.maxColumns, (v) => (m.columns = v)))] : []),
         row("Item height", intInput(m.item_height, 0, U16_MAX, (v) => (m.item_height = v))),
         row("Spacing", intInput(m.spacing, 0, U16_MAX, (v) => (m.spacing = v))),
         row("Font", fontInput(t, m.font, (v) => (m.font = v))),
@@ -737,6 +861,7 @@ function renderProperties(): void {
         row("Text colour", colourInput(m.color, (v) => (m.color = v))),
         row("Selected text", colourInput(m.selected_color, (v) => (m.selected_color = v))),
         node("h3", {}, "Highlight"),
+        row("Style", selectInput(["fill", "outline", "underline", "bar"], m.highlight_style, (v) => (m.highlight_style = v as typeof m.highlight_style), ["Fill", "Outline (2 px)", "Underline (3 px)", "Bar at the left (4 px)"])),
         ...boxFields(() => m.highlight),
         node("h3", {}, "Panel"),
         checkInput("Panel behind the menu", m.panel !== null, (on) => {
@@ -767,6 +892,9 @@ function renderProperties(): void {
     case "hint":
       fields.push(...textFields(s, s.element));
       break;
+    case "animation":
+      fields.push(...animationFields(s));
+      break;
   }
   panel.replaceChildren(node("h2", {}, elementLabel(s.element)), ...fields, ...entryFields(s));
 }
@@ -795,7 +923,7 @@ function iconRow(t: Theme, iconClass: string): HTMLElement {
 }
 
 function elementLabel(id: ElementId): string {
-  return { background: "Background", menu: "Menu", icons: "Icons", title: "Title", countdown: "Countdown", hint: "Hint" }[id];
+  return { background: "Background", menu: "Menu", icons: "Icons", title: "Title", countdown: "Countdown", hint: "Hint", animation: "Animation" }[id];
 }
 
 function textFields(s: Session, id: TextId): HTMLElement[] {
@@ -816,7 +944,7 @@ function textFields(s: Session, id: TextId): HTMLElement[] {
   if (!e) return fields;
   const cur = () => s.theme[id]!;
   fields.push(
-    row(id === "countdown" ? "Text (%d = seconds)" : "Text", textInput(e.text, (v) => (cur().text = v))),
+    row(id === "countdown" ? "Text (%d = seconds, {time} = clock)" : "Text ({time} = clock, like 09:41)", textInput(e.text, (v) => (cur().text = v))),
     row("X", ...lenInputs(() => cur().x, (l) => (cur().x = l))),
     row("Y", ...lenInputs(() => cur().y, (l) => (cur().y = l))),
     row("Align", selectInput(["left", "center", "right"], e.align, (v) => (cur().align = v as TextEl["align"]))),
@@ -837,10 +965,7 @@ function entryFields(s: Session): HTMLElement[] {
   const icons = ["", ...LIMITS.iconClasses];
   const rows = s.entries.map((entry, i) => {
     const selected = node("input", { type: "radio", name: "preview-selected", checked: i === s.selected, title: "Selected" });
-    selected.addEventListener("change", () => {
-      s.selected = i;
-      changed();
-    });
+    selected.addEventListener("change", () => chooseEntry(i));
     const title = textInput(entry.title, (v) => (s.entries = editEntries(s.entries, { rename: [i, v] })));
     title.setAttribute("aria-label", `Entry ${i + 1} title`);
     const icon = selectInput(icons, entry.icon ?? "", (v) => (s.entries = editEntries(s.entries, { icon: [i, v || null] })), ["no icon", ...LIMITS.iconClasses]);
@@ -875,6 +1000,157 @@ function entryFields(s: Session): HTMLElement[] {
   ];
 }
 
+/** The live background: kind, speed, density, colours and seed. */
+function effectFields(s: Session): HTMLElement[] {
+  const bg = s.theme.background;
+  const kinds = ["none", "gradient", "starfield", "matrix", "snow"];
+  const labels = ["None", "Gradient (drifting colours, hides the image)", "Starfield", "Falling characters", "Snow"];
+  const fields: HTMLElement[] = [
+    node("h3", {}, "Live effect"),
+    row("Effect", selectInput(kinds, bg.effect?.kind ?? "none", (v) => {
+      if (v === "none") {
+        if (bg.effect) s.stash.effect = bg.effect;
+        bg.effect = null;
+      } else {
+        const old = bg.effect ?? s.stash.effect ?? defaultEffect(v as EffectKind);
+        bg.effect = { ...old, kind: v as EffectKind };
+      }
+      renderProperties();
+    }, labels)),
+  ];
+  const e = bg.effect;
+  if (!e) return fields;
+  const colours = e.colors.map((c, i) => {
+    const input = colourInput(c, (v) => (e.colors[i] = v));
+    input.setAttribute("aria-label", `Effect colour ${i + 1}`);
+    const remove = node("button", { type: "button", textContent: "Remove" });
+    remove.setAttribute("aria-label", `Remove effect colour ${i + 1}`);
+    remove.addEventListener("click", () => {
+      e.colors.splice(i, 1);
+      renderProperties();
+      changed();
+    });
+    return node("span", { className: "inputs" }, input, remove);
+  });
+  const add = node("button", { type: "button", textContent: "Add colour", disabled: e.colors.length >= MOTION_LIMITS.maxEffectColors });
+  add.addEventListener("click", () => {
+    e.colors.push("#ffffff");
+    renderProperties();
+    changed();
+  });
+  fields.push(
+    row("Speed %", intInput(e.speed, MOTION_LIMITS.minSpeed, MOTION_LIMITS.maxSpeed, (v) => (e.speed = v))),
+    row("Density (1-100)", intInput(e.density, 1, 100, (v) => (e.density = v))),
+    node("div", { className: "field" }, node("span", { className: "secondary" }, `Colours (up to ${MOTION_LIMITS.maxEffectColors}; none uses the effect's own)`), ...colours, add),
+    row("Seed (another pattern)", intInput(e.seed, 0, 4294967295, (v) => (e.seed = v))),
+  );
+  return fields;
+}
+
+/** A preset easing name, or "custom" with its four control points. */
+function easingInput(get: () => string, set: (v: string) => void): HTMLElement {
+  const box = node("span", { className: "easing" });
+  const draw = () => {
+    const value = get();
+    const custom = !EASING_NAMES.includes(value);
+    const list = node("select");
+    for (const n of [...EASING_NAMES, "custom"]) list.add(new Option(n === "custom" ? "custom (cubic-bezier)" : n, n));
+    list.value = custom ? "custom" : value;
+    list.setAttribute("aria-label", "Easing");
+    list.addEventListener("change", () => {
+      set(list.value === "custom" ? bezierText((parseEasing(value) ?? [...EASINGS["ease-out-cubic"]]) as Bezier) : list.value);
+      changed();
+      draw();
+    });
+    const parts: HTMLElement[] = [list];
+    if (custom) {
+      const points = (parseEasing(value) ?? [...EASINGS["ease-out-cubic"]]) as Bezier;
+      ["x1", "y1", "x2", "y2"].forEach((name, i) => {
+        const [lo, hi] = i % 2 === 0 ? [0, 1] : [-2, 3];
+        const input = node("input", { type: "number", step: "0.01", min: String(lo), max: String(hi), value: String(points[i] / 1000), title: `${name}: ${lo} to ${hi}` });
+        input.setAttribute("aria-label", name);
+        input.addEventListener("change", () => {
+          const v = clampPoint(i, input.valueAsNumber);
+          if (v === null) {
+            input.value = String(points[i] / 1000);
+            return;
+          }
+          input.value = String(v);
+          points[i] = Math.round(v * 1000);
+          set(bezierText(points));
+          changed();
+        });
+        parts.push(input);
+      });
+    }
+    box.replaceChildren(...parts);
+  };
+  draw();
+  return box;
+}
+
+/** Every animation setting, in the order they play. */
+function animationFields(s: Session): HTMLElement[] {
+  const L = MOTION_LIMITS;
+  const a = () => s.theme.animation;
+  const ms = (label: string, value: number, max: number, apply: (v: number) => void) => row(label, intInput(value, 0, max, apply));
+  const style = (options: string[], labels: string[], value: string, apply: (v: string) => void) =>
+    row("Style", selectInput(options, value, (v) => {
+      apply(v);
+      renderProperties();
+    }, labels));
+  const an = a();
+  const fields: HTMLElement[] = [
+    node("p", { className: "secondary note" }, "Every setting here plays in the preview as on the boot screen. Keys stop any animation at boot."),
+    row("Speed % (all animations)", intInput(an.speed, L.minSpeed, L.maxSpeed, (v) => (a().speed = v))),
+    node("h3", {}, "Entrance"),
+    style(["none", "fade", "rise", "slide"], ["None", "Fade in", "Rise (move up)", "Slide (move right)"], an.entrance.style, (v) => {
+      a().entrance.style = v as typeof an.entrance.style;
+      // Show it at once.
+      s.clock = replay(s.clock, s.selected, performance.now());
+    }),
+  ];
+  if (an.entrance.style !== "none") {
+    fields.push(
+      ms("Duration ms", an.entrance.duration_ms, L.maxDurationMs, (v) => (a().entrance.duration_ms = v)),
+      ms("Delay between entries ms", an.entrance.stagger_ms, L.maxStaggerMs, (v) => (a().entrance.stagger_ms = v)),
+      ...(an.entrance.style === "fade" ? [] : [row("Distance px", intInput(an.entrance.distance, 0, L.maxDistance, (v) => (a().entrance.distance = v)))]),
+      row("Easing", easingInput(() => a().entrance.easing, (v) => (a().entrance.easing = v))),
+    );
+  }
+  fields.push(
+    node("h3", {}, "Highlight glide"),
+    ms("Duration ms (0 jumps)", an.highlight.duration_ms, L.maxDurationMs, (v) => (a().highlight.duration_ms = v)),
+    row("Easing", easingInput(() => a().highlight.easing, (v) => (a().highlight.easing = v))),
+    node("h3", {}, "Selected icon"),
+    row("Scale % (100 = same size)", intInput(an.selected.icon_scale, 100, L.maxIconScale, (v) => (a().selected.icon_scale = v))),
+    ms("Duration ms", an.selected.duration_ms, L.maxDurationMs, (v) => (a().selected.duration_ms = v)),
+    row("Easing", easingInput(() => a().selected.easing, (v) => (a().selected.easing = v))),
+    node("h3", {}, "While waiting"),
+    checkInput("Breathe (the highlight fades and returns)", an.idle.style === "breathe", (on) => {
+      a().idle.style = on ? "breathe" : "none";
+      renderProperties();
+    }),
+  );
+  if (an.idle.style === "breathe") {
+    fields.push(
+      row("Period ms", intInput(an.idle.period_ms, L.minPeriodMs, L.maxPeriodMs, (v) => (a().idle.period_ms = v))),
+      row("Amount %", intInput(an.idle.amount, 0, 100, (v) => (a().idle.amount = v))),
+    );
+  }
+  fields.push(
+    node("h3", {}, "Exit (when an entry starts)"),
+    style(["none", "fade", "zoom"], ["None", "Fade to black", "Zoom the icon, fade to black"], an.exit.style, (v) => (a().exit.style = v as typeof an.exit.style)),
+  );
+  if (an.exit.style !== "none") {
+    fields.push(
+      ms("Duration ms", an.exit.duration_ms, L.maxDurationMs, (v) => (a().exit.duration_ms = v)),
+      row("Easing", easingInput(() => a().exit.easing, (v) => (a().exit.easing = v))),
+    );
+  }
+  return fields;
+}
+
 let propertiesBox: HTMLElement | null = null;
 
 function propertiesPanel(): HTMLElement {
@@ -888,10 +1164,85 @@ function propertiesPanel(): HTMLElement {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Animation controls: the clock (motion.ts) says what moment the preview shows.
+
+/** The user's Play/Pause choice. */
+let playing = true;
+/** Timer that shows the menu again after a previewed launch. */
+let relaunch: number | null = null;
+
+function showPlaying(): void {
+  const b = el<HTMLButtonElement>("anim-play");
+  b.textContent = playing ? "Pause" : "Play";
+  b.setAttribute("aria-pressed", String(playing));
+}
+
+function cancelRelaunch(): void {
+  if (relaunch !== null) clearTimeout(relaunch);
+  relaunch = null;
+}
+
+function togglePlay(): void {
+  if (!session) return;
+  const now = performance.now();
+  playing = !playing;
+  session.clock = playing ? resume(session.clock, now) : pause(session.clock, now);
+  showPlaying();
+  requestPreview();
+}
+
+/** Replay and launch play at once, so they also take the preview off pause. */
+function play(): void {
+  if (!session || playing) return;
+  playing = true;
+  session.clock = resume(session.clock, performance.now());
+  showPlaying();
+}
+
+function replayEntrance(): void {
+  if (!session) return;
+  cancelRelaunch();
+  play();
+  session.clock = replay(session.clock, session.selected, performance.now());
+  requestPreview();
+}
+
+function previewLaunch(): void {
+  if (!session) return;
+  cancelRelaunch();
+  play();
+  if (session.theme.animation.exit.style === "none") say("This theme has no exit animation: pick one under Animation > Exit.");
+  session.clock = launch(session.clock, performance.now());
+  requestPreview();
+}
+
+/** Selects preview entry `i`, so the highlight glides to it. */
+function chooseEntry(i: number): void {
+  const s = session;
+  if (!s || i === s.selected || i < 0 || i >= s.entries.length) return;
+  s.clock = selectionChanged(s.clock, s.selected, performance.now());
+  s.selected = i;
+  renderProperties();
+  requestPreview();
+}
+
+// ---------------------------------------------------------------------------------------------
 // Preview: one request in flight at a time; changes made meanwhile collapse into one more request.
+// While something moves, the next frame is asked for as soon as one arrives (at most once per
+// display refresh); when nothing moves, nothing is drawn until something changes.
 
 let inFlight = false;
 let pending = false;
+/** The last frame said the picture still moves on its own. */
+let animating = false;
+/** Frames drawn at full size are too slow to play smoothly: play at half size. */
+let playHalf = false;
+/** When recent frames arrived, to work out the frame rate. */
+let frameTimes: number[] = [];
+/** The theme JSON whose text sizes and file problems were last asked for. */
+let checkedJson = "";
+/** Timer that draws again when the clock in a `{time}` text turns to the next minute. */
+let minuteTimer: number | null = null;
 
 export function requestPreview(): void {
   if (inFlight) {
@@ -901,16 +1252,28 @@ export function requestPreview(): void {
   void drawPreview();
 }
 
+/** Shows the frame rate while playing; empty when still. */
+function showRate(): void {
+  const now = performance.now();
+  frameTimes = frameTimes.filter((t) => now - t < 1000);
+  const rate = animating && frameTimes.length > 1 ? `${frameTimes.length} frames a second${playHalf ? " (half size while playing)" : ""}` : "";
+  el("anim-rate").textContent = rate;
+}
+
 async function drawPreview(): Promise<void> {
   if (!session) return;
   inFlight = true;
   const s = session;
   const [width, height] = s.size;
   const status = el("editor-status");
+  const half = animating && playHalf;
+  const started = performance.now();
+  let busy = false;
   try {
     // The theme as drawn: later edits wait for the next request, and the text is measured from the same JSON.
     const themeJson = JSON.stringify(s.theme);
-    const rgba = await invoke<ArrayBuffer>("render_preview", {
+    const date = new Date();
+    const buffer = await invoke<ArrayBuffer>("render_preview", {
       themeJson,
       themeDir: s.dir,
       entries: s.entries,
@@ -918,30 +1281,73 @@ async function drawPreview(): Promise<void> {
       countdown: s.countdown,
       width,
       height,
+      motion: motionArgs(s.clock, started),
+      clock: [date.getHours(), date.getMinutes()],
+      half,
     });
-    const items = textsToMeasure(s.theme);
-    try {
-      const sizes = await invoke<[number, number][]>("measure_preview_text", { themeJson, themeDir: s.dir, items });
-      measure = measurerFrom(items, sizes, approximate);
-    } catch {
-      measure = approximate;
+    const bytes = new Uint8Array(buffer);
+    busy = bytes[bytes.length - 1] === 1;
+    const [fw, fh] = half ? [Math.floor(width / 2), Math.floor(height / 2)] : [width, height];
+    if (themeJson !== checkedJson || !busy) {
+      checkedJson = themeJson;
+      const items = textsToMeasure(s.theme);
+      try {
+        const sizes = await invoke<[number, number][]>("measure_preview_text", { themeJson, themeDir: s.dir, items });
+        measure = measurerFrom(items, sizes, approximate);
+      } catch {
+        measure = approximate;
+      }
+      // Missing or broken fonts and images are left out of the picture, as on the boot screen: list them.
+      showProblems(await invoke<Problem[]>("preview_problems"));
     }
+    if (session !== s) return;
     const canvas = el<HTMLCanvasElement>("preview");
-    canvas.width = width;
-    canvas.height = height;
-    lastFrame = new ImageData(new Uint8ClampedArray(rgba), width, height);
+    if (canvas.width !== fw) canvas.width = fw;
+    if (canvas.height !== fh) canvas.height = fh;
+    lastFrame = new ImageData(new Uint8ClampedArray(buffer, 0, fw * fh * 4), fw, fh);
+    lastScale = half ? 0.5 : 1;
     drawCanvas();
-    // Missing or broken fonts and images are left out of the picture, as on the boot screen: list them.
-    showProblems(await invoke<Problem[]>("preview_problems"));
   } catch (e) {
+    busy = false;
     if (Array.isArray(e)) showProblems(e as Problem[]);
     else status.textContent = describeError(e);
   } finally {
     inFlight = false;
-    if (pending) {
-      pending = false;
-      requestPreview();
+    const wasAnimating = animating;
+    animating = busy && playing;
+    if (animating) {
+      frameTimes.push(performance.now());
+      // Full-size frames slower than 40 ms (under 25 a second): play at half size.
+      if (wasAnimating && !half && performance.now() - started > 40) playHalf = true;
     }
+    showRate();
+    next(s, wasAnimating);
+  }
+}
+
+/** What to draw after a frame arrived. */
+function next(s: Session, wasAnimating: boolean): void {
+  if (minuteTimer !== null) clearTimeout(minuteTimer);
+  minuteTimer = null;
+  if (pending) {
+    pending = false;
+    requestPreview();
+  } else if (animating) {
+    requestAnimationFrame(() => requestPreview());
+  } else if (wasAnimating && lastScale !== 1) {
+    // The picture stopped while playing at half size: draw it once more at full size.
+    requestPreview();
+  } else if (session === s && playing && s.clock.launchedAt !== null && relaunch === null) {
+    // A previewed launch has finished: show the menu again, as the next boot would.
+    relaunch = window.setTimeout(() => {
+      relaunch = null;
+      if (session !== s || s.clock.launchedAt === null) return;
+      s.clock = replay(s.clock, s.selected, performance.now());
+      requestPreview();
+    }, 900);
+  } else if (session === s && usesClock(s.theme)) {
+    const now = new Date();
+    minuteTimer = window.setTimeout(requestPreview, (60 - now.getSeconds()) * 1000 - now.getMilliseconds() + 50);
   }
 }
 
