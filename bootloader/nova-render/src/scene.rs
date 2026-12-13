@@ -445,7 +445,12 @@ fn draw_menu<'a>(out: &mut Canvas, theme: &Theme, assets: &'a Assets, view: &Men
         hl = if m.highlight_style == HighlightStyle::Pill { stretch_rect(from, hl, g) } else { lerp_rect(from, hl, g) };
     }
     let f = fade(alpha(e), alpha(motion.breathe()));
-    let a = fade(fade(opacity_to_alpha(m.highlight.opacity), alpha(e)), alpha(motion.breathe()));
+    let mut a = fade(fade(opacity_to_alpha(m.highlight.opacity), alpha(e)), alpha(motion.breathe()));
+    let mut f = f;
+    if matches!(view.focus, Focus::Button(i) if i < theme.buttons.len()) {
+        // A button has the keyboard focus: Enter will not boot the entry, so it looks less chosen.
+        (a, f) = (fade(a, 128), fade(f, 128));
+    }
     draw_highlight(out, m.highlight_style, grow_rect(shift(hl, motion.offset(e)), motion.pop()), &m.highlight, a, f, motion.sweep());
     // The entry under the mouse pointer: the highlight, faint.
     if let Some(Hit::Entry(i)) = view.hover {

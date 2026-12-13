@@ -10,6 +10,11 @@ pub const HIDE_MS: u64 = 3000;
 const MM_PER_SCREEN: i64 = 200;
 /// Counts per millimetre assumed when a device does not say.
 const DEFAULT_RES: u64 = 8;
+/// The pointer stays hidden, and clicks and hover are ignored, until it has travelled this many
+/// pixels in total (a nudge, jitter or a tablet's first report is not use).
+pub const REVEAL_PX: u32 = 4;
+/// Travel that is this long ago no longer adds up to [`REVEAL_PX`].
+const TRAVEL_MS: u64 = 1000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cursor {
@@ -22,13 +27,20 @@ pub struct Cursor {
     /// When the pointer last moved or clicked; `None` until it first does.
     active_at: Option<u64>,
     left: bool,
+    /// Whether it has travelled [`REVEAL_PX`] (or been revealed by a touch).
+    revealed: bool,
+    /// Pixels travelled while hidden, and when it last moved.
+    travel: u32,
+    travel_at: u64,
+    /// An absolute device has reported: its first report only places the pointer.
+    abs_seen: bool,
 }
 
 impl Cursor {
     /// A cursor in the middle of a `w` x `h` screen (hidden until it moves).
     pub fn new(w: u32, h: u32) -> Cursor {
         let (w, h) = (w.clamp(1, i32::MAX as u32) as i32, h.clamp(1, i32::MAX as u32) as i32);
-        Cursor { w, h, x: w / 2, y: h / 2, rest: (0, 0), active_at: None, left: false }
+        Cursor { w, h, x: w / 2, y: h / 2, rest: (0, 0), active_at: None, left: false, revealed: false, travel: 0, travel_at: 0, abs_seen: false }
     }
 
     /// Moves by `dx`, `dy` counts of a relative device with `res_x`, `res_y` counts per mm
@@ -63,22 +75,50 @@ impl Cursor {
         if let (Some(mx), Some(my)) = (map(x, min.0, max.0, self.w), map(y, min.1, max.1, self.h)) {
             self.x = mx;
             self.y = my;
+            if !self.abs_seen {
+                // The first report says where the tablet is, not that anything moved.
+                self.abs_seen = true;
+                return false;
+            }
         }
         self.finish(before, now)
     }
 
     fn finish(&mut self, before: (i32, i32), now: u64) -> bool {
-        let moved = (self.x, self.y) != before;
-        if moved {
+        let d = (self.x - before.0).unsigned_abs() + (self.y - before.1).unsigned_abs();
+        if d == 0 {
+            return false;
+        }
+        if !self.revealed {
+            if now.saturating_sub(self.travel_at) >= TRAVEL_MS {
+                self.travel = 0;
+            }
+            self.travel_at = now;
+            self.travel = self.travel.saturating_add(d);
+            self.revealed = self.travel >= REVEAL_PX;
+        }
+        if self.revealed {
             self.active_at = Some(now);
         }
-        moved
+        self.revealed
     }
 
-    /// Feeds the left button's state (any device); true on the press edge. A click also counts
-    /// as activity.
+    /// Whether the pointer has really moved (or been touched): until then it is hidden and
+    /// nothing it is over counts.
+    pub fn revealed(&self) -> bool {
+        self.revealed
+    }
+
+    /// Shows the pointer at once (a touch on a touch screen).
+    pub fn reveal(&mut self, now: u64) {
+        self.revealed = true;
+        self.active_at = Some(now);
+    }
+
+    /// Feeds the left button's state (any device); true on the press edge, once the pointer is
+    /// revealed. A click also counts as activity.
     pub fn press(&mut self, down: bool, now: u64) -> bool {
-        let edge = down && !self.left;
+        let edge = down && !self.left && self.revealed;
         self.left = down;
         if edge {
             self.active_at = Some(now);
@@ -150,7 +190,7 @@ mod tests {
     #[test]
     fn absolute_maps_range_to_screen() {
         let mut c = Cursor::new(1000, 500);
-        assert!(c.absolute((0, 0), (0, 0), (32767, 32767), 1));
+        assert!(!c.absolute((0, 0), (0, 0), (32767, 32767), 1), "first report only places it");
         assert_eq!((c.x, c.y), (0, 0));
         c.absolute((32767, 32767), (0, 0), (32767, 32767), 2);
         assert_eq!((c.x, c.y), (999, 499));
@@ -170,6 +210,9 @@ mod tests {
     #[test]
     fn press_edge_and_visibility() {
         let mut c = Cursor::new(100, 100);
+        assert!(!c.press(true, 5), "a click before the pointer moved is ignored");
+        assert!(!c.press(false, 6));
+        c.relative(100, 100, 8, 8, 8);
         assert!(!c.press(false, 0));
         assert!(c.press(true, 10));
         assert!(!c.press(true, 20), "held is not a new press");
@@ -182,5 +225,41 @@ mod tests {
         c.relative(100, 100, 8, 8, 10_000);
         assert!(c.visible(10_001) && c.active_within(10_050, 100) && !c.active_within(10_100, 100));
         assert_eq!(c.hides_at(), Some(10_000 + HIDE_MS));
+    }
+
+    #[test]
+    fn jitter_below_the_threshold_keeps_it_hidden() {
+        let mut c = Cursor::new(1600, 900);
+        assert!(!c.relative(1, 0, 8, 8, 10), "1 px is not use");
+        assert!(!c.relative(0, 2, 8, 8, 20));
+        assert!(!c.revealed() && !c.visible(20) && !c.active_within(20, 100));
+        assert!(!c.press(true, 30));
+        // Reaching 4 px in total shows it.
+        assert!(c.relative(1, 0, 8, 8, 40));
+        assert!(c.revealed() && c.visible(40));
+        // Nudges far apart in time do not add up.
+        let mut c = Cursor::new(1600, 900);
+        for t in 0..8 {
+            assert!(!c.relative(1, 0, 8, 8, t * 2000));
+        }
+        assert!(!c.revealed());
+    }
+
+    #[test]
+    fn a_tablets_first_report_is_not_movement() {
+        let mut c = Cursor::new(1000, 500);
+        assert!(!c.absolute((0, 0), (0, 0), (32767, 32767), 1));
+        assert_eq!((c.x, c.y), (0, 0));
+        assert!(!c.revealed());
+        assert!(c.absolute((32767, 32767), (0, 0), (32767, 32767), 2));
+        assert!(c.revealed());
+    }
+
+    #[test]
+    fn a_touch_reveals() {
+        let mut c = Cursor::new(1000, 500);
+        c.absolute((100, 100), (0, 0), (1000, 1000), 1);
+        c.reveal(1);
+        assert!(c.visible(2) && c.press(true, 2));
     }
 }
