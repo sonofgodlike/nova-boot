@@ -10,6 +10,12 @@ pub trait Parallel: Sync {
     /// How many jobs run at once (1 for [`Serial`]).
     fn workers(&self) -> usize;
     fn run(&self, jobs: usize, job: &(dyn Fn(usize) + Sync));
+    /// The most a job may allocate, when jobs run where memory is limited (the bootloader's other
+    /// cores have a fixed arena each, and running out there cannot be recovered). `None`: as much
+    /// as this core may. Work that could need more runs on [`Serial`] instead.
+    fn job_memory_limit(&self) -> Option<usize> {
+        None
+    }
 }
 
 /// Runs the jobs one after another on this core.
@@ -60,17 +66,27 @@ pub(crate) mod tests {
         pub workers: usize,
         pub runs: AtomicUsize,
         pub jobs: AtomicUsize,
+        /// What [`Parallel::job_memory_limit`] says.
+        pub limit: Option<usize>,
     }
 
     impl Counting {
         pub fn new(workers: usize) -> Counting {
-            Counting { workers, runs: AtomicUsize::new(0), jobs: AtomicUsize::new(0) }
+            Counting { workers, runs: AtomicUsize::new(0), jobs: AtomicUsize::new(0), limit: None }
+        }
+
+        /// Like the bootloader's cores: each job may allocate at most `limit` bytes.
+        pub fn limited(workers: usize, limit: usize) -> Counting {
+            Counting { limit: Some(limit), ..Counting::new(workers) }
         }
     }
 
     impl Parallel for Counting {
         fn workers(&self) -> usize {
             self.workers
+        }
+        fn job_memory_limit(&self) -> Option<usize> {
+            self.limit
         }
         fn run(&self, jobs: usize, job: &(dyn Fn(usize) + Sync)) {
             self.runs.fetch_add(1, Ordering::Relaxed);

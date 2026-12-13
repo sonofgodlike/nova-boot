@@ -53,6 +53,9 @@ pub struct Video {
     in_rgb: RefCell<[Option<Part>; MAX_STRIPS]>,
     /// The dimming (0-100) the shown frame was made with.
     dim: Cell<u8>,
+    /// The most decoding one strip allocates (the largest of all strips), or `None` when some
+    /// strip must be decoded on the calling core only (see [`Video::ap_safe`]).
+    strip_memory: Option<usize>,
 }
 
 fn u32_at(data: &[u8], at: usize) -> Option<u32> {
@@ -81,6 +84,93 @@ fn decode_jpeg(bytes: &[u8], w: usize, h: usize, out: &mut [u8]) -> bool {
         return false;
     }
     d.decode_into(out).is_ok()
+}
+
+/// What decoding a JPEG takes, read from its headers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct JpegCost {
+    /// Baseline or extended sequential with Huffman coding: what the decoder handles in rows.
+    /// Progressive, arithmetic-coded and lossless JPEGs are not.
+    pub sequential: bool,
+    /// About the most the decoder (zune-jpeg 0.5) allocates in all, with room to spare, not
+    /// counting the output. Nothing is freed in between on the bootloader's other cores, so it is
+    /// the sum of every allocation, not the peak. A sequential JPEG decodes a row of blocks at a
+    /// time; one with its components in separate scans, or a progressive one, holds every
+    /// coefficient of the picture (2 bytes per sample).
+    pub bytes: usize,
+}
+
+/// Reads the headers of the JPEG `bytes` up to its first scan. `None` when they cannot be read.
+pub fn jpeg_cost(bytes: &[u8]) -> Option<JpegCost> {
+    if !bytes.starts_with(&[0xff, 0xd8]) {
+        return None;
+    }
+    let mut at = 2;
+    /// Sequential or not, width, height, each component's sampling factors, components.
+    type Sof = (bool, usize, usize, [(usize, usize); 4], usize);
+    let mut frame: Option<Sof> = None;
+    // Bytes of the segments before the scan: some are copied (ICC profiles, Exif).
+    let mut headers = 0usize;
+    loop {
+        if *bytes.get(at)? != 0xff {
+            return None;
+        }
+        while *bytes.get(at)? == 0xff {
+            at += 1;
+        }
+        let marker = bytes[at];
+        at += 1;
+        if matches!(marker, 0x01 | 0xd0..=0xd8) {
+            continue;
+        }
+        let len = u16::from_be_bytes([*bytes.get(at)?, *bytes.get(at + 1)?]) as usize;
+        let body = bytes.get(at + 2..at.checked_add(len)?)?;
+        headers += len;
+        match marker {
+            0xc0..=0xcf if !matches!(marker, 0xc4 | 0xc8 | 0xcc) => {
+                let h = u16::from_be_bytes([*body.get(1)?, *body.get(2)?]) as usize;
+                let w = u16::from_be_bytes([*body.get(3)?, *body.get(4)?]) as usize;
+                let n = *body.get(5)? as usize;
+                if w == 0 || h == 0 || n == 0 || n > 4 {
+                    return None;
+                }
+                let mut sampling = [(0, 0); 4];
+                for (c, s) in sampling.iter_mut().enumerate().take(n) {
+                    let f = *body.get(6 + 3 * c + 1)?;
+                    *s = ((f >> 4) as usize, (f & 15) as usize);
+                    if !(1..=4).contains(&s.0) || !(1..=4).contains(&s.1) {
+                        return None;
+                    }
+                }
+                frame = Some((matches!(marker, 0xc0 | 0xc1), w, h, sampling, n));
+            }
+            0xda => {
+                let (sequential, w, h, sampling, n) = frame?;
+                let sampling = &sampling[..n];
+                let in_first_scan = *body.first()? as usize;
+                let hmax = sampling.iter().map(|s| s.0).max()?;
+                let vmax = sampling.iter().map(|s| s.1).max()?;
+                let (mcus_x, mcus_y) = (w.div_ceil(8 * hmax), h.div_ceil(8 * vmax));
+                // One row of blocks, every component at full size, 2 bytes a sample; the
+                // decoder keeps it, its upsampled copy and scratch.
+                let row = sampling.len() * mcus_x * 8 * hmax * 8 * vmax * 2;
+                let mut bytes = 4 * row + 2 * headers + 256 * 1024;
+                if !sequential || in_first_scan < sampling.len() {
+                    bytes += sampling.iter().map(|&(hs, vs)| mcus_x * mcus_y * hs * vs * 64 * 2).sum::<usize>();
+                }
+                return Some(JpegCost { sequential, bytes });
+            }
+            0xd9 => return None,
+            _ => {}
+        }
+        at += len;
+    }
+}
+
+/// What a strip job may allocate at most: `None` when it must not run where memory is limited
+/// at all (see [`JpegCost::sequential`]).
+fn strip_memory(bytes: &[u8]) -> Option<usize> {
+    jpeg_cost(bytes).filter(|c| c.sequential).map(|c| c.bytes)
 }
 
 impl Video {
@@ -115,6 +205,7 @@ impl Video {
         if parts.try_reserve_exact(count * strips).is_err() {
             return bad("not enough memory for the video");
         }
+        let mut most = Some(0usize);
         for i in 0..count * strips {
             let Some(len) = u32_at(&data, at) else { return bad("the video is cut short") };
             let start = at + 4;
@@ -128,6 +219,7 @@ impl Video {
                 parts.push(previous);
             } else {
                 parts.push((start, len as usize));
+                most = most.zip(strip_memory(&data[start..end])).map(|(a, b)| a.max(b));
             }
             at = end;
         }
@@ -151,11 +243,19 @@ impl Video {
             rgb: RefCell::new(rgb),
             in_rgb: RefCell::new([None; MAX_STRIPS]),
             dim: Cell::new(0),
+            strip_memory: most,
         };
         if !video.show(0, false, &Serial) {
             return bad("the video's first frame is damaged");
         }
         Ok(video)
+    }
+
+    /// Whether every strip can be decoded where a job may allocate at most `limit` bytes (see
+    /// [`Parallel::job_memory_limit`]): each is a sequential JPEG needing no more than that.
+    /// When not, [`Video::with_frame`] decodes the strips on the calling core, one by one.
+    pub fn ap_safe(&self, limit: usize) -> bool {
+        self.strip_memory.is_some_and(|m| m <= limit)
     }
 
     /// The strips of frame `index`.
@@ -192,7 +292,12 @@ impl Video {
                 taken = y1 * w * 3;
             }
             let (data, strips) = (&self.data, self.strips);
-            run_parts(par, pieces, &|j, out| {
+            // Strips that may need more memory than a job is allowed are decoded here.
+            let decode: &dyn Parallel = match par.job_memory_limit() {
+                Some(limit) if !self.ap_safe(limit) => &Serial,
+                _ => par,
+            };
+            run_parts(decode, pieces, &|j, out| {
                 let s = todo[j];
                 let (start, len) = want[s];
                 let (y0, y1) = strip_rows(h, strips, s);
@@ -276,7 +381,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::par::tests::Counting;
     use crate::par::Serial;
-    use crate::testjpeg::encode;
+    use crate::testjpeg::{encode, encode_as, Kind};
     use core::sync::atomic::Ordering;
 
     /// A picture of 8x8 tiles, each its own colour (as Y, Cb, Cr).
@@ -453,6 +558,77 @@ pub(crate) mod tests {
         for cut in 0..v1.len() {
             assert!(Video::parse(v1[..cut].to_vec()).is_err(), "v1 cut at {cut}");
         }
+    }
+
+    /// The tile picture cut into strips, each JPEG laid out as `kind` says.
+    fn strips_as(w: u32, h: u32, strips: u32, shift: u32, kind: Kind) -> Vec<Vec<u8>> {
+        (0..strips).map(|i| {
+            let (y0, y1) = (i * h / strips, (i + 1) * h / strips);
+            encode_as(w, y1 - y0, false, kind, &|x, y| {
+                let [a, b, c] = tile(x, y + y0);
+                [a.wrapping_add(shift as u8), b, c]
+            })
+        }).collect()
+    }
+
+    #[test]
+    fn jpeg_headers_tell_what_decoding_takes() {
+        let (w, h) = (256, 64);
+        let pick = |x: u32, y: u32| tile(x, y);
+        let baseline = jpeg_cost(&encode(w, h, false, &pick)).unwrap();
+        let separate = jpeg_cost(&encode_as(w, h, false, Kind::Separate, &pick)).unwrap();
+        let progressive = jpeg_cost(&encode_as(w, h, false, Kind::Progressive, &pick)).unwrap();
+        assert!(baseline.sequential && separate.sequential && !progressive.sequential);
+        // Separate scans and progressive JPEGs hold every coefficient: 2 bytes a sample.
+        let whole = (w * h * 3 * 2) as usize;
+        // (Give or take the scan headers.)
+        assert!(separate.bytes >= baseline.bytes + whole - 64);
+        assert!(progressive.bytes >= baseline.bytes + whole - 64);
+        // A taller picture costs more only when it is held whole.
+        let tall = |kind| jpeg_cost(&encode_as(w, 4 * h, false, kind, &pick)).unwrap().bytes;
+        assert_eq!(tall(Kind::Baseline), baseline.bytes);
+        assert!(tall(Kind::Progressive) > progressive.bytes + 3 * whole - 1);
+        // Arithmetic coding (SOF9), lossless (SOF3), and headers that cannot be read.
+        for marker in [0xc3u8, 0xc9, 0xca] {
+            let mut jpeg = encode(w, h, false, &pick);
+            let sof = jpeg.windows(2).position(|m| m == [0xff, 0xc0]).unwrap();
+            jpeg[sof + 1] = marker;
+            assert!(!jpeg_cost(&jpeg).unwrap().sequential, "{marker:x}");
+        }
+        assert_eq!(jpeg_cost(&[]), None);
+        assert_eq!(jpeg_cost(&[0xff, 0xd8, 0xff, 0xd9]), None);
+        let jpeg = encode(w, h, false, &pick);
+        for cut in 0..jpeg.iter().position(|&b| b == 0xda).unwrap() {
+            assert_eq!(jpeg_cost(&jpeg[..cut]), None, "cut at {cut}");
+        }
+    }
+
+    #[test]
+    fn progressive_strips_play_but_are_decoded_on_the_calling_core() {
+        let (w, h) = (64, 32);
+        let frames = [strips_as(w, h, 4, 0, Kind::Progressive), strips_as(w, h, 4, 60, Kind::Progressive)];
+        let v = Video::parse(nvid2(w, h, 100, 4, &frames)).unwrap();
+        assert!(!v.ap_safe(usize::MAX));
+        let baseline = Video::parse(nvid2(w, h, 100, 4, &[strips_of(w, h, 4, 0), strips_of(w, h, 4, 60)])).unwrap();
+        assert!(baseline.ap_safe(16 << 20) && !baseline.ap_safe(1000));
+        // The cores of the bootloader: 16 MB a job.
+        let cores = Counting::limited(3, 16 << 20);
+        let second = frame(&v, 100, 0, &cores);
+        // No strip went to the other cores: only the 3 bands of dimming did.
+        assert_eq!(cores.jobs.load(Ordering::Relaxed), 3);
+        assert_eq!(second, frame(&baseline, 100, 0, &Serial), "the same picture as baseline strips");
+        assert_ne!(second, frame(&v, 0, 0, &Serial));
+        // Baseline strips do go to the cores, unless a job may not have their memory.
+        let cores = Counting::limited(3, 16 << 20);
+        frame(&baseline, 0, 0, &cores);
+        assert_eq!(cores.jobs.load(Ordering::Relaxed), 4 + 3);
+        let tiny = Counting::limited(3, 1000);
+        frame(&baseline, 100, 0, &tiny);
+        assert_eq!(tiny.jobs.load(Ordering::Relaxed), 3);
+        // Without a limit (the app, tests), progressive strips go through `par` as before.
+        let free = Counting::new(3);
+        frame(&v, 100, 0, &free);
+        assert_eq!(free.jobs.load(Ordering::Relaxed), 4 + 3);
     }
 
     #[test]

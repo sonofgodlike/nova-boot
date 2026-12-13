@@ -192,6 +192,11 @@ impl Assets {
         self.clips.get(name)
     }
 
+    /// The video `name`, when it is the background and a video.
+    pub fn video(&self, name: &str) -> Option<&Video> {
+        self.videos.get(name)
+    }
+
     /// Whether `name` is a background that moves: an animated image or a video.
     pub fn moves(&self, name: &str) -> bool {
         self.clips.contains_key(name) || self.videos.contains_key(name)
