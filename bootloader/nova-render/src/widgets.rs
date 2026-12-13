@@ -245,6 +245,26 @@ pub fn draw_theme_list(out: &mut Canvas, theme: &Theme, assets: &Assets, names: 
     out.set_clip(None);
 }
 
+/// A short message in a dark rounded box near the bottom of the screen, centred, in the menu's
+/// font (cut to fit the screen).
+pub fn draw_notice(out: &mut Canvas, theme: &Theme, assets: &Assets, text: &str) {
+    let (w, h) = (out.width as i64, out.height as i64);
+    if w <= 0 || h <= 0 || text.is_empty() {
+        return;
+    }
+    out.set_clip(None);
+    let (font, size) = (theme.menu.font.as_str(), theme.menu.size.min(24));
+    let pad = 12i64;
+    let shown = fit_text(assets, font, size, text, (w * 9 / 10 - 2 * pad).clamp(0, i32::MAX as i64) as i32);
+    let (tw, th) = measure(assets, font, size, &shown);
+    let (bw, bh) = (tw as i64 + 2 * pad, th as i64 + 2 * pad);
+    let r = clamp_rect((w - bw) / 2, h - bh - h / 20, bw, bh);
+    out.set_clip(Some(r));
+    draw_box(out, r, &Box_ { color: Rgb(16, 16, 16), opacity: 90, radius: 10, padding: 0, glass: None }, 255);
+    draw_text_alpha(out, assets, font, size, &shown, (r.x as i64 + pad) as i32, (r.y as i64 + pad) as i32, Rgb(255, 255, 255), 255);
+    out.set_clip(None);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -458,5 +478,18 @@ mod tests {
         draw_theme_list(&mut tiny, &t, &a, &many, 5);
         let mut empty = Canvas::new(0, 0, Rgb(0, 0, 0));
         draw_theme_list(&mut empty, &t, &a, &many, 5);
+    }
+
+    #[test]
+    fn notice_is_drawn_near_the_bottom() {
+        let t = theme();
+        let (a, _) = Assets::load(&t, &read);
+        let mut c = Canvas::new(320, 180, Rgb(40, 80, 120));
+        draw_notice(&mut c, &t, &a, "Theme \"space\" not used: theme.json is not valid");
+        assert_eq!(c.get(0, 0), Rgb(40, 80, 120));
+        assert_ne!(c.get(160, 160), Rgb(40, 80, 120));
+        draw_notice(&mut c, &t, &a, &"long ".repeat(500));
+        draw_notice(&mut Canvas::new(1, 1, Rgb(0, 0, 0)), &t, &a, "x");
+        draw_notice(&mut Canvas::new(0, 0, Rgb(0, 0, 0)), &t, &a, "x");
     }
 }

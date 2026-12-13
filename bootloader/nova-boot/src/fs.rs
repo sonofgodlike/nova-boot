@@ -77,6 +77,23 @@ pub fn exists(volume: Handle, path: &str) -> bool {
     matches!(fs.metadata(name.as_ref()), Ok(info) if !info.is_directory())
 }
 
+/// The names of the folders in folder `path` on `volume` (not `.` and `..`),
+/// looking at no more than `max` entries. Empty when it is not there.
+pub fn folders_in(volume: Handle, path: &str, max: usize) -> Vec<String> {
+    let (Ok(name), Ok(proto)) = (to_cstring16(path), open::<SimpleFileSystem>(volume)) else {
+        return Vec::new();
+    };
+    let mut fs = FileSystem::new(proto);
+    let Ok(entries) = fs.read_dir(name.as_ref()) else { return Vec::new() };
+    entries
+        .take(max)
+        .filter_map(|e| e.ok())
+        .filter(|info| info.is_directory())
+        .map(|info| format!("{}", info.file_name()))
+        .filter(|n| n != "." && n != "..")
+        .collect()
+}
+
 /// The volume's device path followed by a file path node for `path`.
 fn file_device_path(volume: Handle, path: &str) -> Result<Box<DevicePath>, String> {
     let name = to_cstring16(path)?;

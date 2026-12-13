@@ -1,17 +1,21 @@
-//! The themed menu: loads `\EFI\nova-boot\theme\theme.json` and its files
-//! and draws the menu with `nova-render` in graphics mode.
+//! The themed menu: loads `\EFI\nova-boot\theme\theme.json` (or
+//! `\EFI\nova-boot\themes\<name>\theme.json`) and its files and draws the
+//! menu with `nova-render` in graphics mode, with the theme's buttons, the
+//! keyboard focus moving between the menu and them, and the theme list.
 
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use nova_core::entries::MenuEntry;
-use nova_core::menu::Menu;
+use nova_core::menu::{Key, Menu};
 use nova_core::text::decode_text;
 use nova_render::anim::Animator;
 use nova_render::assets::{Assets, Unread};
 use nova_render::canvas::Canvas;
 use nova_render::motion::EntranceStyle;
-use nova_render::scene::{Frame, MenuView, ViewEntry};
+use nova_render::scene::{Focus, Frame, MenuView, ViewEntry};
+use nova_render::themes::{next_name, shown_name, theme_names, MAX_SCANNED};
+use nova_render::widgets::{self, Press};
 use nova_render::theme::{
     parse_theme, Problem, Rgb, Theme, MAX_FONT_BYTES, MAX_IMAGE_BYTES, MAX_THEME_BYTES,
 };
@@ -23,19 +27,43 @@ use crate::fs;
 use crate::gfx::Gfx;
 
 const THEME_DIR: &str = "\\EFI\\nova-boot\\theme\\";
-const THEME_JSON: &str = "\\EFI\\nova-boot\\theme\\theme.json";
+const THEMES_DIR: &str = "\\EFI\\nova-boot\\themes\\";
+/// How long a notice stays on the themed screen.
+const NOTICE_MS: u64 = 4000;
 
-/// Whether our own volume has a theme to try.
-pub fn present(own: Handle) -> bool {
-    fs::exists(own, THEME_JSON)
+/// The folder of theme `name` (`""`: the default theme), ending in `\`.
+fn theme_dir(name: &str) -> String {
+    if name.is_empty() {
+        THEME_DIR.into()
+    } else {
+        format!("{THEMES_DIR}{name}\\")
+    }
+}
+
+/// The themes on our own volume that have a theme.json: `""` for
+/// `\EFI\nova-boot\theme\` first, then the folders of
+/// `\EFI\nova-boot\themes\` (at most 32, sorted).
+pub fn list_themes(own: Handle) -> Vec<String> {
+    let found = fs::folders_in(own, THEMES_DIR.trim_end_matches('\\'), MAX_SCANNED);
+    let default = fs::exists(own, &format!("{THEME_DIR}theme.json")).then(String::new);
+    default
+        .into_iter()
+        .chain(theme_names(found).into_iter().filter(|n| fs::exists(own, &format!("{}theme.json", theme_dir(n)))))
+        .collect()
+}
+
+/// `"name"` as notices say it.
+pub fn quoted(name: &str) -> String {
+    format!("\"{}\"", shown_name(name))
 }
 
 /// Loads and checks the theme and every file it names. A missing icon or
 /// background is only a problem in the list; `Err` (why the theme cannot be
 /// used) when theme.json cannot be read or is invalid, or the menu's font did
 /// not load.
-pub fn try_load(own: Handle) -> Result<(Theme, Assets, Vec<Problem>), String> {
-    let bytes = fs::read_limited(own, THEME_JSON, MAX_THEME_BYTES as u64).map_err(|e| match e {
+pub fn try_load(own: Handle, name: &str) -> Result<(Theme, Assets, Vec<Problem>), String> {
+    let dir = theme_dir(name);
+    let bytes = fs::read_limited(own, &format!("{dir}theme.json"), MAX_THEME_BYTES as u64).map_err(|e| match e {
         fs::ReadError::TooBig { .. } => format!("theme.json is {e}"),
         fs::ReadError::Failed(_) => format!("theme.json could not be read: {e}"),
     })?;
@@ -46,7 +74,7 @@ pub fn try_load(own: Handle) -> Result<(Theme, Assets, Vec<Problem>), String> {
     let max = MAX_IMAGE_BYTES.max(MAX_FONT_BYTES) as u64;
     let video = nova_render::video::MAX_VIDEO_BYTES as u64;
     let background = theme.background.image.clone();
-    let read = |name: &str| match fs::read_limited(own, &file_path(name), if background.as_deref() == Some(name) { max.max(video) } else { max }) {
+    let read = |name: &str| match fs::read_limited(own, &file_path(&dir, name), if background.as_deref() == Some(name) { max.max(video) } else { max }) {
         Ok(bytes) => Ok(bytes),
         Err(fs::ReadError::TooBig { size, .. }) => Err(Unread::TooBig(size)),
         Err(fs::ReadError::Failed(_)) => Err(Unread::Missing),
@@ -63,9 +91,10 @@ pub fn try_load(own: Handle) -> Result<(Theme, Assets, Vec<Problem>), String> {
     Ok((theme, assets, problems))
 }
 
-/// `name` from theme.json (relative, `/` or `\`) as a path on the volume.
-fn file_path(name: &str) -> String {
-    format!("{THEME_DIR}{}", name.replace('/', "\\"))
+/// `name` from theme.json (relative, `/` or `\`) as a path on the volume,
+/// in theme folder `dir`.
+fn file_path(dir: &str, name: &str) -> String {
+    format!("{dir}{}", name.replace('/', "\\"))
 }
 
 /// The first problem, and how many more there are.
@@ -110,6 +139,44 @@ pub struct Screen {
     /// Hour and minute for `{time}`, and when they were read.
     time: Option<(u8, u8)>,
     time_read_at: Option<u64>,
+    /// The menu or the button that has the keyboard focus.
+    focus: Focus,
+    /// This theme's name (`""`: the default theme) and every theme on the
+    /// drive, as [`list_themes`] gives them.
+    name: String,
+    themes: Vec<String>,
+    /// While the theme list is open: the theme marked in it.
+    list: Option<usize>,
+    /// A message shown at the bottom, and until when.
+    notice: Option<(String, u64)>,
+}
+
+/// What a button asks for, from [`Screen::press_button`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ButtonOutcome {
+    /// Nothing more to do (redraw: a notice may be showing).
+    Nothing,
+    PowerOff,
+    Restart,
+    /// Restart into the firmware settings.
+    Firmware,
+    /// Start the menu entry at this index.
+    Run(usize),
+    /// Load this theme instead.
+    SwitchTheme(String),
+    /// The theme list is open now (redraw).
+    ShowThemeList,
+}
+
+/// What became of a key, from [`Screen::handle_key`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyUse {
+    /// For the menu to handle.
+    Menu,
+    /// Used here; the screen changed.
+    Redraw,
+    /// A button was pressed.
+    Press(ButtonOutcome),
 }
 
 /// Frame times while animating, written to the serial port every
@@ -125,23 +192,14 @@ struct Stats {
 const STATS_EVERY_MS: u64 = 2000;
 
 impl Screen {
-    pub fn new(theme: Theme, mut assets: Assets, gfx: Gfx, entries: &[MenuEntry], selected: usize, clock: Clock) -> Screen {
-        let (w, h) = gfx.size();
-        let start = clock.now_us();
-        let frame = Frame::new(&theme, &assets, w, h);
-        // The frame holds the scaled background; the decoded image (up to
-        // 3840x2160, 33 MB) is not needed again.
-        assets.release_background(&theme);
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(theme: Theme, mut assets: Assets, gfx: Gfx, entries: &[MenuEntry], selected: usize, clock: Clock, name: String, themes: Vec<String>) -> Screen {
         let entries: Vec<ViewEntry> = entries
             .iter()
             .map(|e| ViewEntry { title: e.title.clone(), icon: e.icon.clone() })
             .collect();
         let mut out = Canvas::new(0, 0, Rgb(0, 0, 0));
-        // One frame drawn here, unseen, rasterises the glyphs the menu uses,
-        // so the reported frame times are what every frame costs.
-        let view = MenuView { entries: &entries, selected: 0, countdown: None, pose: None, clock: None, focus: Default::default(), hover: None, pointer: None };
-        frame.render(&theme, &assets, &view, &mut out);
-        let prepare_us = clock.now_us().saturating_sub(start);
+        let (frame, prepare_us) = prepare(&theme, &mut assets, gfx.size(), &entries, &mut out, clock);
         let clip = theme.background.image.as_deref().is_some_and(|name| assets.moves(name));
         let now = clock.now_ms();
         Screen {
@@ -161,6 +219,119 @@ impl Screen {
             stats: Stats::default(),
             time: None,
             time_read_at: None,
+            focus: Focus::Menu,
+            name,
+            themes,
+            list: None,
+            notice: None,
+        }
+    }
+
+    /// Uses `theme` (named `name`) from now on, as if the screen were made
+    /// anew with it: the entrance plays again and the focus is on the menu.
+    pub fn switch_theme(&mut self, theme: Theme, assets: Assets, name: String, selected: usize) {
+        // The old theme's frame and files go before the new frame is made,
+        // so both are not held at once.
+        self.frame = Frame::new(&theme, &assets, 0, 0);
+        self.assets = assets;
+        self.theme = theme;
+        let (frame, prepare_us) = prepare(&self.theme, &mut self.assets, self.gfx.size(), &self.entries, &mut self.out, self.clock);
+        self.clip = self.theme.background.image.as_deref().is_some_and(|n| self.assets.moves(n));
+        self.frame = frame;
+        self.prepare_us = prepare_us;
+        self.name = name;
+        self.focus = Focus::Menu;
+        self.list = None;
+        self.notice = None;
+        self.gfx.invalidate();
+        self.restart(selected, self.clock.now_ms());
+        self.reported = false;
+    }
+
+    /// Shows `text` at the bottom of the screen for a few seconds (and on
+    /// the serial port).
+    pub fn show_notice(&mut self, text: String) {
+        serial_log(&format!("nova-boot: {text}"));
+        self.notice = Some((text, self.clock.now_ms() + NOTICE_MS));
+    }
+
+    /// Handles a key for the theme list and the buttons: while the list is
+    /// open it takes every key; Tab and Shift+Tab move the focus over the
+    /// menu and the buttons; Enter presses the focused button; Escape gives
+    /// the focus back to the menu. Other keys go to the menu, and give it
+    /// the focus back.
+    pub fn handle_key(&mut self, key: Key) -> KeyUse {
+        if let Some(at) = self.list {
+            let last = self.themes.len().saturating_sub(1);
+            let to = match key {
+                Key::Up | Key::Left | Key::BackTab => at.saturating_sub(1),
+                Key::Down | Key::Right | Key::Tab => (at + 1).min(last),
+                Key::Home => 0,
+                Key::End => last,
+                Key::Escape => {
+                    self.list = None;
+                    return KeyUse::Redraw;
+                }
+                Key::Enter => {
+                    self.list = None;
+                    return match self.themes.get(at) {
+                        Some(name) if *name != self.name => KeyUse::Press(ButtonOutcome::SwitchTheme(name.clone())),
+                        _ => KeyUse::Redraw,
+                    };
+                }
+                Key::Other => at,
+            };
+            self.list = Some(to);
+            return KeyUse::Redraw;
+        }
+        let buttons = self.theme.buttons.len();
+        match (key, self.focus) {
+            (Key::Tab, _) | (Key::BackTab, _) => {
+                self.focus = widgets::next_focus(self.focus, buttons, key == Key::BackTab);
+                KeyUse::Redraw
+            }
+            (Key::Enter, Focus::Button(i)) => KeyUse::Press(self.press_button(i)),
+            (Key::Escape, Focus::Button(_)) => {
+                self.focus = Focus::Menu;
+                KeyUse::Redraw
+            }
+            (_, Focus::Button(_)) => {
+                self.focus = Focus::Menu;
+                KeyUse::Menu
+            }
+            _ => KeyUse::Menu,
+        }
+    }
+
+    /// Presses button `i`: says what the bootloader must do. The theme list
+    /// opens here; a button that cannot do anything shows a notice.
+    pub fn press_button(&mut self, i: usize) -> ButtonOutcome {
+        let Some(button) = self.theme.buttons.get(i) else { return ButtonOutcome::Nothing };
+        serial_log(&format!("nova-boot: button {i} pressed"));
+        match widgets::press(&button.action, &self.entries) {
+            Press::Nothing => {
+                let title = match &button.action {
+                    nova_render::theme::ButtonAction::Boot { title } => title.clone(),
+                    _ => String::new(),
+                };
+                self.show_notice(format!("No menu entry is called \"{title}\""));
+                ButtonOutcome::Nothing
+            }
+            Press::PowerOff => ButtonOutcome::PowerOff,
+            Press::Restart => ButtonOutcome::Restart,
+            Press::Firmware => ButtonOutcome::Firmware,
+            Press::Run(entry) => ButtonOutcome::Run(entry),
+            Press::NextTheme => match next_name(&self.themes, &self.name) {
+                Some(next) if next != self.name => ButtonOutcome::SwitchTheme(next.into()),
+                _ => {
+                    self.show_notice("There is no other theme on this drive".into());
+                    ButtonOutcome::Nothing
+                }
+            },
+            Press::ThemeList => {
+                self.list = Some(self.themes.iter().position(|n| *n == self.name).unwrap_or(0));
+                ButtonOutcome::ShowThemeList
+            }
         }
     }
 
@@ -173,7 +344,7 @@ impl Screen {
 
     /// Whether the picture is still changing on its own at `now`.
     pub fn busy(&self, now: u64) -> bool {
-        self.animator.busy(&self.theme, self.clip, self.entries.len(), now)
+        self.animator.busy(&self.theme, self.clip, self.entries.len(), now) || self.notice.is_some()
     }
 
     /// Follows the menu's selection (the highlight glides from the old one).
@@ -238,8 +409,18 @@ impl Screen {
         let started = self.clock.now_us();
         let pose = self.animator.pose(&self.theme, now);
         let clock = self.wall_clock(now);
-        let view = MenuView { entries: &self.entries, selected: menu.selected, countdown: menu.countdown, pose: Some(&pose), clock, focus: Default::default(), hover: None, pointer: None };
+        if self.notice.as_ref().is_some_and(|(_, until)| now >= *until) {
+            self.notice = None;
+        }
+        let view = MenuView { entries: &self.entries, selected: menu.selected, countdown: menu.countdown, pose: Some(&pose), clock, focus: self.focus, hover: None, pointer: None };
         self.frame.render(&self.theme, &self.assets, &view, &mut self.out);
+        if let Some(at) = self.list {
+            let names: Vec<String> = self.themes.iter().map(|n| shown_name(n).into()).collect();
+            widgets::draw_theme_list(&mut self.out, &self.theme, &self.assets, &names, at);
+        }
+        if let Some((text, _)) = &self.notice {
+            widgets::draw_notice(&mut self.out, &self.theme, &self.assets, text);
+        }
         let rendered = self.clock.now_us();
         if !self.gfx.present(&mut self.out) {
             return None;
@@ -302,6 +483,20 @@ impl Screen {
         self.gfx.text_mode_used();
         self.reported = false;
     }
+}
+
+/// Makes the frame for `theme` at `size` and draws one frame, unseen, into
+/// `out` so the glyphs the menu uses are rasterised and the reported frame
+/// times are what every frame costs; frees the decoded background, which the
+/// frame now holds scaled. Returns the frame and the microseconds it took.
+fn prepare(theme: &Theme, assets: &mut Assets, (w, h): (u32, u32), entries: &[ViewEntry], out: &mut Canvas, clock: Clock) -> (Frame, u64) {
+    let start = clock.now_us();
+    let frame = Frame::new(theme, assets, w, h);
+    // The decoded image (up to 3840x2160, 33 MB) is not needed again.
+    assets.release_background(theme);
+    let view = MenuView { entries, selected: 0, countdown: None, pose: None, clock: None, focus: Focus::Menu, hover: None, pointer: None };
+    frame.render(theme, assets, &view, out);
+    (frame, clock.now_us().saturating_sub(start))
 }
 
 /// `us` as milliseconds with one decimal, like "12.3".

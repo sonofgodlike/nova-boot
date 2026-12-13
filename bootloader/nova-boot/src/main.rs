@@ -1,13 +1,15 @@
 //! nova-boot: reads `\EFI\nova-boot\boot.conf`, shows a menu and starts
 //! the chosen entry. Whatever goes wrong, it comes back to the menu. The menu
-//! is drawn with the theme in `\EFI\nova-boot\theme\` in graphics mode
-//! when that works, else as text.
+//! is drawn with the theme in `\EFI\nova-boot\theme\` (or the one chosen
+//! from `\EFI\nova-boot\themes\`) in graphics mode when that works, else as
+//! text.
 
 #![no_std]
 #![no_main]
 
 extern crate alloc;
 
+mod actions;
 mod clock;
 mod console;
 mod fs;
@@ -26,10 +28,10 @@ use nova_core::entries::{
 use nova_core::menu::{Event, Menu, Outcome};
 use nova_core::text::decode_text;
 use uefi::prelude::*;
-use uefi::runtime::{ResetType, VariableAttributes, VariableVendor};
-use uefi::{cstr16, CStr16, Handle};
+use uefi::runtime::ResetType;
+use uefi::Handle;
 
-use themed::Screen;
+use themed::{ButtonOutcome, KeyUse, Screen};
 
 const CONFIG_PATH: &str = "\\EFI\\nova-boot\\boot.conf";
 /// A bigger boot.conf is not read, so it cannot use up the firmware's memory.
@@ -82,9 +84,29 @@ fn main() -> Status {
         let frame_start = clock.now_ms();
         let mut run_now = None;
         // Every waiting key, before anything is drawn: keys never wait for an animation.
+        let mut pressed = None;
         while let Some(key) = console::poll_key() {
-            if let Some(s) = &mut screen {
-                s.key_pressed(frame_start);
+            // The themed screen's theme list and buttons see keys first.
+            let used = match &mut screen {
+                Some(s) => {
+                    s.key_pressed(frame_start);
+                    s.handle_key(key)
+                }
+                None => KeyUse::Menu,
+            };
+            match used {
+                KeyUse::Menu => {}
+                KeyUse::Redraw => {
+                    menu.stop_countdown();
+                    redraw = true;
+                    continue;
+                }
+                KeyUse::Press(outcome) => {
+                    menu.stop_countdown();
+                    redraw = true;
+                    pressed = Some(outcome);
+                    break;
+                }
             }
             match menu.handle(Event::Key(key)) {
                 Outcome::Nothing => {}
@@ -92,6 +114,28 @@ fn main() -> Status {
                 Outcome::Run(i) => {
                     run_now = Some(i);
                     break;
+                }
+            }
+        }
+        if let (Some(outcome), Some(s)) = (pressed, &mut screen) {
+            match outcome {
+                ButtonOutcome::Nothing | ButtonOutcome::ShowThemeList => {}
+                ButtonOutcome::PowerOff => actions::power_off(),
+                ButtonOutcome::Restart => actions::restart(),
+                ButtonOutcome::Firmware => {
+                    if let Err(msg) = actions::reboot_to_firmware() {
+                        s.show_notice(msg);
+                    }
+                }
+                ButtonOutcome::Run(i) => {
+                    menu.selected = i;
+                    run_now = Some(i);
+                }
+                ButtonOutcome::SwitchTheme(name) => {
+                    if let Some(volume) = own {
+                        switch_theme(s, volume, &name, menu.selected);
+                        menu.set_columns(s.columns());
+                    }
                 }
             }
         }
@@ -183,36 +227,82 @@ fn play_exit(s: &mut Screen, menu: &Menu, clock: clock::Clock) {
     }
 }
 
-/// Loads the theme and opens graphics mode. If the theme exists but cannot
-/// be used, or a key held at startup asks to skip it, says why in a notice
-/// and returns `None` (the text menu).
+/// Loads a theme and opens graphics mode: the one chosen last (kept in the
+/// `NovaTheme` variable), else the default `theme\`, else the first in
+/// `themes\`. A theme that cannot be used is passed over with a notice. If
+/// none can, or a key held at startup asks to skip them, says why in a
+/// notice and returns `None` (the text menu).
 fn load_theme(volume: Handle, entries: &[MenuEntry], selected: usize, clock: clock::Clock, notices: &mut Vec<String>) -> Option<Screen> {
-    if !themed::present(volume) {
+    let themes = themed::list_themes(volume);
+    let chosen = actions::chosen_theme().unwrap_or_default();
+    if themes.is_empty() {
+        if !chosen.is_empty() {
+            notices.insert(0, format!("Theme {} not found", themed::quoted(&chosen)));
+        }
         return None;
     }
     if console::skip_requested() {
         notices.insert(0, "Theme skipped (key held at startup)".into());
         return None;
     }
-    let loaded = themed::try_load(volume).and_then(|(theme, assets, problems)| {
-        let gfx = gfx::open().ok_or("graphics mode could not be opened")?;
-        Ok((theme, assets, problems, gfx))
-    });
-    match loaded {
-        Ok((theme, assets, problems, gfx)) => {
-            // The themed screen has no place for notices; the serial port gets them.
+    let mut order: Vec<&str> = Vec::new();
+    if themes.contains(&chosen) {
+        order.push(&chosen);
+    } else if !chosen.is_empty() {
+        notices.insert(0, format!("Theme {} not found, using another", themed::quoted(&chosen)));
+    }
+    for name in themes.iter().take(2) {
+        if !order.contains(&name.as_str()) {
+            order.push(name);
+        }
+    }
+    let mut passed_over = None;
+    for name in order {
+        match themed::try_load(volume, name) {
+            Ok((theme, assets, problems)) => {
+                let Some(gfx) = gfx::open() else {
+                    notices.insert(0, "Theme not used: graphics mode could not be opened".into());
+                    return None;
+                };
+                // The themed screen has no place for notices; the serial port gets them.
+                for p in &problems {
+                    themed::serial_log(&format!("nova-boot: theme: {}: {}", p.path, p.message));
+                }
+                for n in notices.iter() {
+                    themed::serial_log(&format!("nova-boot: {n}"));
+                }
+                let mut screen = Screen::new(theme, assets, gfx, entries, selected, clock, name.into(), themes.clone());
+                themed::serial_log(&format!("nova-boot: using theme {}", themed::quoted(name)));
+                if let Some(why) = passed_over {
+                    screen.show_notice(why);
+                }
+                return Some(screen);
+            }
+            Err(why) => {
+                let why = format!("Theme {} not used: {why}", themed::quoted(name));
+                notices.insert(0, why.clone());
+                passed_over.get_or_insert(why);
+            }
+        }
+    }
+    None
+}
+
+/// Loads theme `name` in place of the one `s` shows and remembers it for the
+/// next start; if it cannot be used, keeps the current one and says why.
+fn switch_theme(s: &mut Screen, volume: Handle, name: &str, selected: usize) {
+    match themed::try_load(volume, name) {
+        Ok((theme, assets, problems)) => {
             for p in &problems {
                 themed::serial_log(&format!("nova-boot: theme: {}: {}", p.path, p.message));
             }
-            for n in notices.iter() {
-                themed::serial_log(&format!("nova-boot: {n}"));
+            s.switch_theme(theme, assets, name.into(), selected);
+            themed::serial_log(&format!("nova-boot: switched to theme {}", themed::quoted(name)));
+            if let Err(why) = actions::remember_theme(name) {
+                s.show_notice(format!("Theme {} is used, but {why}", themed::quoted(name)));
             }
-            Some(Screen::new(theme, assets, gfx, entries, selected, clock))
         }
-        Err(why) => {
-            notices.insert(0, format!("Theme not used: {why}"));
-            None
-        }
+        Err(why) => s.show_notice(format!("Theme {} not used: {why}", themed::quoted(name))),
     }
 }
 
@@ -263,46 +353,9 @@ fn run(own: Option<Handle>, entry: &MenuEntry) {
         }
         Action::Reboot => runtime::reset(ResetType::COLD, Status::SUCCESS, None),
         Action::FirmwareSetup => {
-            if let Err(msg) = reboot_to_firmware() {
+            if let Err(msg) = actions::reboot_to_firmware() {
                 console::show_error(&msg);
             }
         }
     }
-}
-
-const BOOT_TO_FW_UI: u64 = 0x1;
-const OS_INDICATIONS: &CStr16 = cstr16!("OsIndications");
-const OS_INDICATIONS_SUPPORTED: &CStr16 = cstr16!("OsIndicationsSupported");
-
-/// Asks the firmware to open its settings on the next boot, then reboots.
-fn reboot_to_firmware() -> Result<(), String> {
-    if read_u64(OS_INDICATIONS_SUPPORTED).unwrap_or(0) & BOOT_TO_FW_UI == 0 {
-        return Err("Not supported by this PC".into());
-    }
-    let value = read_u64(OS_INDICATIONS).unwrap_or(0) | BOOT_TO_FW_UI;
-    let attributes = VariableAttributes::NON_VOLATILE
-        | VariableAttributes::BOOTSERVICE_ACCESS
-        | VariableAttributes::RUNTIME_ACCESS;
-    runtime::set_variable(
-        OS_INDICATIONS,
-        &VariableVendor::GLOBAL_VARIABLE,
-        attributes,
-        &value.to_le_bytes(),
-    )
-    .map_err(|e| {
-        format!(
-            "Could not ask the firmware for its settings: {:?}",
-            e.status()
-        )
-    })?;
-    runtime::reset(ResetType::COLD, Status::SUCCESS, None);
-    Ok(())
-}
-
-fn read_u64(name: &CStr16) -> Option<u64> {
-    let mut buf = [0u8; 8];
-    let (data, _) = runtime::get_variable(name, &VariableVendor::GLOBAL_VARIABLE, &mut buf).ok()?;
-    let mut bytes = [0u8; 8];
-    bytes[..data.len()].copy_from_slice(data);
-    Some(u64::from_le_bytes(bytes))
 }
