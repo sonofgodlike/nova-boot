@@ -33,6 +33,8 @@ pub struct Canvas {
     pub pixels: Vec<u32>,
     /// Drawing outside this rectangle is ignored; `None` means the whole canvas.
     clip_rect: Option<PxRect>,
+    /// What glass draws keep between frames.
+    pub(crate) glass: crate::glass::GlassCache,
 }
 
 fn pack_rgb(c: Rgb) -> u32 {
@@ -133,6 +135,11 @@ pub struct RoundMask {
 }
 
 impl RoundMask {
+    /// Whether this mask was made for `canvas`'s current size and clip rect.
+    pub(crate) fn fits(&self, canvas: &Canvas) -> bool {
+        self.bounds == canvas.bounds()
+    }
+
     /// The rounded rect `r` with corner `radius` as [`Canvas::fill_round_rect_alpha`] draws it on
     /// `canvas` (its size and current clip rect); edge alphas are worked out for opacity 255.
     pub fn new(canvas: &Canvas, r: PxRect, radius: u16) -> RoundMask {
@@ -237,7 +244,7 @@ fn sqrt(x: f32) -> f32 {
 impl Canvas {
     pub fn new(w: u32, h: u32, fill: Rgb) -> Canvas {
         let n = (w as usize).saturating_mul(h as usize);
-        Canvas { width: w, height: h, pixels: vec![pack_rgb(fill); n], clip_rect: None }
+        Canvas { width: w, height: h, pixels: vec![pack_rgb(fill); n], clip_rect: None, glass: Default::default() }
     }
 
     /// Limits all later drawing to `r` (within the canvas); `None` allows the whole canvas again.

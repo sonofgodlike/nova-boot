@@ -5,6 +5,7 @@
 use crate::anim::ONE;
 use crate::canvas::{opacity_to_alpha, Canvas, PxRect, RoundMask};
 use crate::theme::{Box_, Glass, Rgb, MAX_BLUR};
+use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -41,6 +42,79 @@ fn isqrt(n: u64) -> u64 {
     }
 }
 
+/// Most corner tables kept (one per distinct corner radius in use).
+const MAX_QUADS: usize = 12;
+/// Most rounded rect masks kept (the panel, the highlight, the buttons).
+const MAX_MASKS: usize = 24;
+
+/// What glass draws keep between frames, so nothing is worked out or allocated again for the same
+/// sizes: the corner tables by radius, and the blur's planes and row buffers. Lives in the
+/// [`Canvas`] being drawn on; a copy of a canvas starts with an empty one.
+#[derive(Default)]
+pub struct GlassCache {
+    quads: Vec<(i32, Arc<[u8]>)>,
+    planes: [Vec<u8>; 3],
+    tmp: Vec<u8>,
+    sums: Vec<u32>,
+    acc: Vec<u32>,
+    cols: Vec<(u32, u32, u32)>,
+    vrow: Vec<u64>,
+    /// Rounded rect masks of the last few rects drawn, by rect and radius.
+    masks: Vec<(PxRect, u16, RoundMask)>,
+}
+
+impl Clone for GlassCache {
+    fn clone(&self) -> GlassCache {
+        GlassCache::default()
+    }
+}
+
+impl GlassCache {
+    /// The mask of `r` with `radius` for `out`'s current size and clip, kept for the next draw.
+    fn mask(&mut self, out: &Canvas, r: PxRect, radius: u16) -> &RoundMask {
+        let found = self.masks.iter().position(|(mr, mrad, m)| *mr == r && *mrad == radius && m.fits(out));
+        let i = found.unwrap_or_else(|| {
+            let stale = self.masks.iter().position(|(mr, mrad, _)| *mr == r && *mrad == radius);
+            let m = (r, radius, RoundMask::new(out, r, radius));
+            match stale {
+                Some(i) => self.masks[i] = m,
+                None => {
+                    if self.masks.len() >= MAX_MASKS {
+                        self.masks.remove(0);
+                    }
+                    self.masks.push(m);
+                }
+            }
+            stale.unwrap_or(self.masks.len() - 1)
+        });
+        &self.masks[i].2
+    }
+}
+
+/// The coverage table of one corner square, `rad` x `rad`.
+fn make_quad(rad: i32) -> Arc<[u8]> {
+    let mut quad = vec![255u8; (rad * rad) as usize];
+    // Sixteenth pixels: the pixel centre is 8 in, the circle's centre `rad * 16` in.
+    let r16 = (rad * 16) as i64;
+    for y in 0..rad {
+        for x in 0..rad {
+            let (dx, dy) = (r16 - (x * 16 + 8) as i64, r16 - (y * 16 + 8) as i64);
+            let d2 = (dx * dx + dy * dy) as u64;
+            let inner = (r16 - 8).max(0) as u64;
+            let outer = (r16 + 8) as u64;
+            quad[(y * rad + x) as usize] = if d2 <= inner * inner {
+                255
+            } else if d2 >= outer * outer {
+                0
+            } else {
+                let d = isqrt(d2) as i64;
+                ((r16 - d + 8).clamp(0, 16) * 255 / 16) as u8
+            };
+        }
+    }
+    quad.into()
+}
+
 /// How much of each pixel of a rounded rect is covered (0-255), worked out with integers: a table
 /// for one corner, the rest is full or empty.
 struct Shape {
@@ -48,31 +122,34 @@ struct Shape {
     h: i32,
     rad: i32,
     /// Coverage of the top left corner square, `rad` x `rad`.
-    quad: Vec<u8>,
+    quad: Arc<[u8]>,
 }
 
 impl Shape {
+    fn rad_of(w: i32, h: i32, radius: u16) -> i32 {
+        (radius as i32).min(w / 2).min(h / 2).clamp(0, MAX_RADIUS)
+    }
+
+    #[cfg(test)]
     fn new(w: i32, h: i32, radius: u16) -> Shape {
-        let rad = (radius as i32).min(w / 2).min(h / 2).clamp(0, MAX_RADIUS);
-        let mut quad = vec![255u8; (rad * rad) as usize];
-        // Sixteenth pixels: the pixel centre is 8 in, the circle's centre `rad * 16` in.
-        let r16 = (rad * 16) as i64;
-        for y in 0..rad {
-            for x in 0..rad {
-                let (dx, dy) = (r16 - (x * 16 + 8) as i64, r16 - (y * 16 + 8) as i64);
-                let d2 = (dx * dx + dy * dy) as u64;
-                let inner = (r16 - 8).max(0) as u64;
-                let outer = (r16 + 8) as u64;
-                quad[(y * rad + x) as usize] = if d2 <= inner * inner {
-                    255
-                } else if d2 >= outer * outer {
-                    0
-                } else {
-                    let d = isqrt(d2) as i64;
-                    ((r16 - d + 8).clamp(0, 16) * 255 / 16) as u8
-                };
+        let rad = Shape::rad_of(w, h, radius);
+        Shape { w, h, rad, quad: make_quad(rad) }
+    }
+
+    /// As `new`, with the corner table taken from (or kept in) `cache`.
+    fn cached(cache: &mut GlassCache, w: i32, h: i32, radius: u16) -> Shape {
+        let rad = Shape::rad_of(w, h, radius);
+        let quad = match cache.quads.iter().position(|(r, _)| *r == rad) {
+            Some(i) => cache.quads[i].1.clone(),
+            None => {
+                if cache.quads.len() >= MAX_QUADS {
+                    cache.quads.remove(0);
+                }
+                let q = make_quad(rad);
+                cache.quads.push((rad, q.clone()));
+                q
             }
-        }
+        };
         Shape { w, h, rad, quad }
     }
 
@@ -106,10 +183,11 @@ fn box_h(src: &[u8], dst: &mut [u8], w: usize, h: usize, rad: usize) {
 }
 
 /// The same down the columns, a whole row at a time.
-fn box_v(src: &[u8], dst: &mut [u8], w: usize, h: usize, rad: usize) {
+fn box_v(src: &[u8], dst: &mut [u8], sums: &mut Vec<u32>, w: usize, h: usize, rad: usize) {
     let d = 2 * rad as u32 + 1;
     let recip = 65536u32.div_ceil(d);
-    let mut sums = vec![0u32; w];
+    sums.clear();
+    sums.resize(w, 0);
     for j in 0..=2 * rad {
         let row = &src[j.saturating_sub(rad).min(h - 1) * w..][..w];
         for (s, &p) in sums.iter_mut().zip(row) {
@@ -127,66 +205,108 @@ fn box_v(src: &[u8], dst: &mut [u8], w: usize, h: usize, rad: usize) {
 }
 
 /// Three box blurs of one plane make a close match for a gaussian.
-fn blur_plane(plane: &mut [u8], tmp: &mut [u8], w: usize, h: usize, rad: usize) {
+fn blur_plane(plane: &mut [u8], tmp: &mut [u8], sums: &mut Vec<u32>, w: usize, h: usize, rad: usize) {
     for _ in 0..3 {
         box_h(plane, tmp, w, h, rad);
-        box_v(tmp, plane, w, h, rad);
+        box_v(tmp, plane, sums, w, h, rad);
     }
 }
 
 /// Replaces the pixels of `x0..x1` x `y0..y1` under the shape by their blur, `a` 0-255 of the way
-/// (and edge pixels by their coverage).
+/// (and edge pixels by their coverage). The blur is done on planes shrunk by 2 (small blur) or 4
+/// (blur of 16 or more), so its cost hardly grows with the radius; the planes live in `cache`.
 #[allow(clippy::too_many_arguments)]
-fn blur_under(out: &mut Canvas, (x0, x1, y0, y1): (i32, i32, i32, i32), origin: (i32, i32), shape: &Shape, blur: u8, a: u8) {
+fn blur_under(out: &mut Canvas, cache: &mut GlassCache, (x0, x1, y0, y1): (i32, i32, i32, i32), origin: (i32, i32), shape: &Shape, blur: u8, a: u8) {
     let (rw, rh) = ((x1 - x0) as usize, (y1 - y0) as usize);
-    let (hw, hh) = (rw.div_ceil(2), rh.div_ceil(2));
+    // The shrink factor and its log2.
+    let (f, lf) = if blur >= 16 { (4usize, 2u32) } else { (2, 1) };
+    let (hw, hh) = (rw.div_ceil(f), rh.div_ceil(f));
     let stride = out.width as usize;
-    // Half resolution planes: each pixel the average of up to 2 x 2 of the screen's.
-    let mut planes = [vec![0u8; hw * hh], vec![0u8; hw * hh], vec![0u8; hw * hh]];
+    let GlassCache { planes, tmp, sums, acc, cols, vrow, .. } = cache;
+    for plane in planes.iter_mut() {
+        plane.clear();
+        plane.resize(hw * hh, 0);
+    }
+    tmp.clear();
+    tmp.resize(hw * hh, 0);
+    // Each small pixel is the average of up to f x f screen pixels (edge pixels repeated). Red
+    // and blue are summed together in one word, green on its own.
+    let sh = 2 * lf;
+    acc.clear();
+    acc.resize(2 * hw, 0);
     for hy in 0..hh {
-        let (ya, yb) = (y0 as usize + hy * 2, (y0 as usize + hy * 2 + 1).min(y1 as usize - 1));
-        for hx in 0..hw {
-            let (xa, xb) = (x0 as usize + hx * 2, (x0 as usize + hx * 2 + 1).min(x1 as usize - 1));
-            let p = [out.pixels[ya * stride + xa], out.pixels[ya * stride + xb], out.pixels[yb * stride + xa], out.pixels[yb * stride + xb]];
-            for (c, plane) in planes.iter_mut().enumerate() {
-                let sh = 16 - 8 * c as u32;
-                plane[hy * hw + hx] = (p.iter().map(|v| (v >> sh) & 255).sum::<u32>() / 4) as u8;
+        acc.iter_mut().for_each(|v| *v = 0);
+        for dy in 0..f {
+            let ry = (y0 as usize + hy * f + dy).min(y1 as usize - 1);
+            let row = &out.pixels[ry * stride + x0 as usize..ry * stride + x1 as usize];
+            let full = rw / f;
+            for (hx, chunk) in row.chunks_exact(f).enumerate() {
+                let (mut rb, mut g) = (0u32, 0u32);
+                for &p in chunk {
+                    rb += p & 0x00ff_00ff;
+                    g += p & 0x0000_ff00;
+                }
+                acc[2 * hx] += rb;
+                acc[2 * hx + 1] += g;
+            }
+            if full < hw {
+                let tail = &row[full * f..];
+                let last = row[rw - 1];
+                let (mut rb, mut g) = (0u32, 0u32);
+                for k in 0..f {
+                    let p = tail.get(k).copied().unwrap_or(last);
+                    rb += p & 0x00ff_00ff;
+                    g += p & 0x0000_ff00;
+                }
+                acc[2 * full] += rb;
+                acc[2 * full + 1] += g;
             }
         }
+        for hx in 0..hw {
+            let (rb, g) = (acc[2 * hx], acc[2 * hx + 1]);
+            planes[0][hy * hw + hx] = ((rb >> 16) >> sh) as u8;
+            planes[1][hy * hw + hx] = ((g >> 8) >> sh) as u8;
+            planes[2][hy * hw + hx] = ((rb & 0xffff) >> sh) as u8;
+        }
     }
-    let rad = (blur.min(MAX_BLUR) as usize).div_ceil(2).max(1);
-    let mut tmp = vec![0u8; hw * hh];
+    let rad = (blur.min(MAX_BLUR) as usize).div_ceil(f).max(1);
     for plane in planes.iter_mut() {
-        blur_plane(plane, &mut tmp, hw, hh, rad);
+        blur_plane(plane, tmp, sums, hw, hh, rad);
     }
-    // Where each screen column falls between two half resolution ones (weights in quarters).
-    let cols: Vec<(usize, usize, u32)> = (0..rw as i32)
-        .map(|x| {
-            let s = 2 * x - 1;
-            let (i, f) = (s.div_euclid(4), s.rem_euclid(4));
-            ((i.max(0) as usize).min(hw - 1), ((i + 1).max(0) as usize).min(hw - 1), f as u32)
-        })
-        .collect();
+    // Where each screen column falls between two small ones (weights in 1/2f).
+    let f2 = 2 * f as i32;
+    cols.clear();
+    cols.extend((0..rw as i32).map(|x| {
+        let s = 2 * x + 1 - f as i32;
+        let (i, fr) = (s.div_euclid(f2), s.rem_euclid(f2));
+        ((i.max(0) as usize).min(hw - 1) as u32, ((i + 1).max(0) as usize).min(hw - 1) as u32, fr as u32)
+    }));
+    let (wsum, wsh) = (f2 as u64, 2 * (lf + 1));
+    // Three channels packed in one word, 21 bits each: sums of up to 255 * (2f)^2 fit one lane.
+    let half = (1u64 << wsh) / 2;
+    let half3 = half | half << 21 | half << 42;
+    vrow.clear();
+    vrow.resize(hw, 0);
     for y in y0..y1 {
-        let s = 2 * (y - y0) - 1;
-        let (i, fy) = (s.div_euclid(4), s.rem_euclid(4) as u32);
+        let s = 2 * (y - y0) + 1 - f as i32;
+        let (i, fy) = (s.div_euclid(f2), s.rem_euclid(f2) as u64);
         let (ra, rb) = (((i.max(0) as usize).min(hh - 1)) * hw, (((i + 1).max(0) as usize).min(hh - 1)) * hw);
+        // The two rows blended vertically, in units of 1/2f.
+        let pack = |at: usize, k: usize| planes[0][at + k] as u64 | (planes[1][at + k] as u64) << 21 | (planes[2][at + k] as u64) << 42;
+        for (k, v) in vrow.iter_mut().enumerate() {
+            *v = pack(ra, k) * (wsum - fy) + pack(rb, k) * fy;
+        }
         let ly = y - origin.1;
-        let row = y as usize * stride;
-        for (k, &(ia, ib, fx)) in cols.iter().enumerate() {
-            let x = x0 + k as i32;
-            let cov = shape.cov(x - origin.0, ly) as u32;
+        let flat = ly >= shape.rad && ly < shape.h - shape.rad;
+        let row = &mut out.pixels[y as usize * stride + x0 as usize..y as usize * stride + x1 as usize];
+        for (k, (&(ia, ib, fx), px)) in cols.iter().zip(row.iter_mut()).enumerate() {
+            let cov = if flat { 255 } else { shape.cov(x0 + k as i32 - origin.0, ly) as u32 };
             if cov == 0 {
                 continue;
             }
             let alpha = if a == 255 { cov } else { (cov * a as u32 + 127) / 255 };
-            let weights = [(4 - fx) * (4 - fy), fx * (4 - fy), (4 - fx) * fy, fx * fy];
-            let mut blurred = 0u32;
-            for plane in planes.iter() {
-                let v = (plane[ra + ia] as u32 * weights[0] + plane[ra + ib] as u32 * weights[1] + plane[rb + ia] as u32 * weights[2] + plane[rb + ib] as u32 * weights[3] + 8) / 16;
-                blurred = blurred << 8 | v;
-            }
-            let px = &mut out.pixels[row + x as usize];
+            let v = (vrow[ia as usize] * (wsum - fx as u64) + vrow[ib as usize] * fx as u64 + half3) >> wsh;
+            let blurred = ((v & 255) << 16 | ((v >> 21) & 255) << 8 | ((v >> 42) & 255)) as u32;
             *px = if alpha == 255 { blurred } else { mix_px(*px, blurred, alpha) };
         }
     }
@@ -204,18 +324,24 @@ pub fn draw_glass(out: &mut Canvas, r: PxRect, radius: u16, fill: &Box_, g: &Gla
     if a == 0 {
         return;
     }
+    let mut cache = core::mem::take(&mut out.glass);
+    draw_glass_cached(out, &mut cache, r, radius, fill, g, a);
+    out.glass = cache;
+}
+
+fn draw_glass_cached(out: &mut Canvas, cache: &mut GlassCache, r: PxRect, radius: u16, fill: &Box_, g: &Glass, a: u8) {
     let Some((x0, x1, y0, y1)) = out.clip(r) else { return };
     let blur = g.blur.min(MAX_BLUR);
     let shine = g.shine.min(100) as u32;
     let border = fade(opacity_to_alpha(g.border_opacity), a);
     let origin = (r.x, r.y);
-    let shape = (blur > 0 || shine > 0 || border > 0).then(|| Shape::new(r.w, r.h, radius));
+    let shape = (blur > 0 || shine > 0 || border > 0).then(|| Shape::cached(cache, r.w, r.h, radius));
     if let (Some(shape), true) = (&shape, blur > 0) {
-        blur_under(out, (x0, x1, y0, y1), origin, shape, blur, a);
+        blur_under(out, cache, (x0, x1, y0, y1), origin, shape, blur, a);
     }
-    let mask = RoundMask::new(out, r, radius);
-    out.fill_mask(&mask, fill.color, fade(opacity_to_alpha(fill.opacity), a));
-    out.fill_mask(&mask, g.tint, fade(opacity_to_alpha(g.tint_opacity), a));
+    let mask = cache.mask(out, r, radius);
+    out.fill_mask(mask, fill.color, fade(opacity_to_alpha(fill.opacity), a));
+    out.fill_mask(mask, g.tint, fade(opacity_to_alpha(g.tint_opacity), a));
     let Some(shape) = shape else { return };
     let stride = out.width as usize;
     // Shine: white, strongest at the top edge, gone a third of the way down.
@@ -226,18 +352,31 @@ pub fn draw_glass(out: &mut Canvas, r: PxRect, radius: u16, fill: &Box_, g: &Gla
             let ly = y - origin.1;
             let line = peak * (third - ly) as u32 / third as u32;
             let line = (line * a as u32 + 127) / 255;
-            for x in x0..x1 {
+            let row = &mut out.pixels[y as usize * stride..(y as usize + 1) * stride];
+            // Where the row is fully inside the shape every pixel gets the same alpha: one table
+            // of results per row instead of a blend per pixel.
+            let (fa, fb) = if ly >= shape.rad && ly < shape.h - shape.rad { ((origin.0 + shape.rad).clamp(x0, x1), (origin.0 + shape.w - shape.rad).clamp(x0, x1)) } else { (x1, x1) };
+            for x in (x0..fa).chain(fb..x1) {
                 let alpha = (shape.cov(x - origin.0, ly) as u32 * line + 127) / 255;
                 if alpha > 0 {
-                    let px = &mut out.pixels[y as usize * stride + x as usize];
+                    let px = &mut row[x as usize];
                     *px = blend(*px, Rgb(255, 255, 255), alpha);
+                }
+            }
+            if fa < fb && line > 0 {
+                let mut lut = [0u32; 256];
+                for (d, v) in lut.iter_mut().enumerate() {
+                    *v = mix(255, d as u32, line);
+                }
+                for px in &mut row[fa as usize..fb as usize] {
+                    *px = lut[(*px >> 16) as usize & 255] << 16 | lut[(*px >> 8) as usize & 255] << 8 | lut[*px as usize & 255];
                 }
             }
         }
     }
     // Border: one pixel just inside the edge.
     if border > 0 {
-        let inner = Shape::new(r.w - 2, r.h - 2, radius.saturating_sub(1));
+        let inner = Shape::cached(cache, r.w - 2, r.h - 2, radius.saturating_sub(1));
         let reach = shape.rad + 2;
         for y in y0..y1 {
             let ly = y - origin.1;
@@ -275,7 +414,9 @@ pub fn draw_sweep(out: &mut Canvas, r: PxRect, radius: u16, p: i32, a: u8) {
         return;
     }
     let Some((x0, x1, y0, y1)) = out.clip(r) else { return };
-    let shape = Shape::new(r.w, r.h, radius);
+    let mut cache = core::mem::take(&mut out.glass);
+    let shape = Shape::cached(&mut cache, r.w, r.h, radius);
+    out.glass = cache;
     let band = (r.w / 5).clamp(16, 80);
     let lean = (r.h - 1) / 2;
     // The band's centre line in the unit of x at the bottom edge.
@@ -477,5 +618,41 @@ mod tests {
         };
         assert_eq!((lit(0), lit(ONE)), (0, 0));
         assert!(lit(ONE / 2) > 100);
+    }
+
+    #[test]
+    fn big_blur_upscale_is_smooth() {
+        // Shrunk by 4 (blur 16 and over): a ramp is still a ramp.
+        let mut c = Canvas::new(200, 100, Rgb(0, 0, 0));
+        for y in 0..100 {
+            for x in 0..200u32 {
+                c.pixels[y * 200 + x as usize] = (x * 255 / 199) * 0x0001_0101;
+            }
+        }
+        let r = PxRect { x: 10, y: 10, w: 177, h: 79 };
+        draw_glass(&mut c, r, 0, &fill(0), &glass(40, 0, 0, 0), 255);
+        for x in (r.x + 20)..(r.x + r.w - 20) {
+            let (a, b) = (c.get(x as u32, 50).0 as i32, c.get(x as u32 + 1, 50).0 as i32);
+            assert!((b - a).abs() <= 3, "step at {x}: {a} -> {b}");
+        }
+    }
+
+    #[test]
+    fn a_reused_cache_draws_the_same_as_a_fresh_one() {
+        let rects = [R, PxRect { x: 30, y: 20, w: 61, h: 41 }, R, PxRect { x: 5, y: 5, w: 150, h: 90 }, PxRect { x: 30, y: 20, w: 61, h: 41 }];
+        let mut kept = stripes(160, 100);
+        for (n, r) in rects.into_iter().enumerate() {
+            let blur = [6u8, 28][n % 2];
+            let mut fresh = kept.clone();
+            fresh.set_clip(fresh_clip(n));
+            kept.set_clip(fresh_clip(n));
+            draw_glass(&mut fresh, r, 14, &fill(40), &glass(blur, 30, 50, 60), 200);
+            draw_glass(&mut kept, r, 14, &fill(40), &glass(blur, 30, 50, 60), 200);
+            assert!(fresh.pixels == kept.pixels, "draw {n}");
+        }
+    }
+
+    fn fresh_clip(n: usize) -> Option<PxRect> {
+        Some(PxRect { x: 8, y: 8, w: 140, h: 80 }).filter(|_| n == 3)
     }
 }
