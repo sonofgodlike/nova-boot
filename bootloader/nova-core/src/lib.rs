@@ -5,4 +5,5 @@ pub mod config;
 pub mod entries;
 pub mod linux;
 pub mod menu;
+pub mod pointer;
 pub mod text;
