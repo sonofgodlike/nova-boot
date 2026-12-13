@@ -14,7 +14,7 @@ use crate::preview::{read_file, resources, PreviewProblem};
 use crate::problems::{check, plain, repair, DEFAULT_THEME};
 use nova_render::assets::{decode_image, Assets};
 use nova_render::canvas::Canvas;
-use nova_render::scene::{Frame, MenuView, ViewEntry};
+use nova_render::scene::{Focus, Frame, Hit, MenuView, ViewEntry};
 use nova_core::text::decode_text;
 use nova_render::theme::{fat_can_hold, is_reserved_name, Rgb, Theme, ICON_CLASSES, MAX_FONT_BYTES, MAX_IMAGE_BYTES, MAX_THEME_BYTES};
 use serde::Serialize;
@@ -409,6 +409,12 @@ fn referenced(theme_json: &str) -> Result<Vec<String>, String> {
             add(f);
         }
     }
+    // Button and label pictures.
+    for list in ["buttons", "labels"] {
+        for w in v[list].as_array().map(Vec::as_slice).unwrap_or_default() {
+            add(&w["image"]);
+        }
+    }
     let dejavu = fonts.iter().any(|f| {
         let file = f["file"].as_str().unwrap_or_default();
         let base = file.rsplit(['/', '\\']).next().unwrap_or(file);
@@ -557,16 +563,20 @@ pub fn vet(theme: &Theme, read: &dyn Fn(&str) -> Option<Vec<u8>>) -> Result<(), 
             })
             .collect();
         let views = [
-            MenuView { entries: &usual, selected: 0, countdown: Some(5), pose: None, clock: None },
-            MenuView { entries: &hard, selected: 15, countdown: Some(u32::MAX), pose: None, clock: None },
-            MenuView { entries: &[], selected: 0, countdown: None, pose: None, clock: None },
+            MenuView { entries: &usual, selected: 0, countdown: Some(5), pose: None, clock: None, focus: Focus::Menu, hover: None, pointer: None },
+            MenuView { entries: &hard, selected: 15, countdown: Some(u32::MAX), pose: None, clock: Some((23, 59)), focus: Focus::Button(0), hover: None, pointer: None },
+            MenuView { entries: &[], selected: 0, countdown: None, pose: None, clock: None, focus: Focus::Menu, hover: Some(Hit::Button(usize::MAX)), pointer: None },
         ];
         let mut out = Canvas::new(0, 0, Rgb(0, 0, 0));
+        let names: Vec<String> = (0..nova_render::themes::MAX_THEMES + 1).map(|i| format!("Theme {i} {}", "with a long name ".repeat(i % 4))).collect();
         for (w, h) in VET_SIZES {
             let frame = Frame::new(theme, &assets, w, h);
             for view in &views {
                 frame.render(theme, &assets, view, &mut out);
             }
+            // The theme list and a notice are drawn over it on the boot screen.
+            nova_render::widgets::draw_theme_list(&mut out, theme, &assets, &names, names.len() - 1);
+            nova_render::widgets::draw_notice(&mut out, theme, &assets, "Theme \"Space\" not used: theme.json is not valid");
         }
         Ok(())
     };
@@ -755,7 +765,21 @@ pub async fn save_theme(
     Ok(result)
 }
 
+/// Creates folder `target` (and the folders above it) when it is not there yet, unless the nearest
+/// folder above it that exists is in the app's working area (see [`check_target`]).
+pub fn create_target(root: &Path, target: &Path) -> Result<(), String> {
+    if target.is_dir() {
+        return Ok(());
+    }
+    let existing = target.ancestors().find(|a| a.is_dir()).ok_or_else(|| format!("{} is not on a drive that is there", display(target)))?;
+    check_target(root, existing)?;
+    std::fs::create_dir_all(target).map_err(|e| format!("cannot create {}: {e}", display(target)))
+}
+
+/// Exports the theme into `target`; with `create`, `target` (a folder inside a picked one, like
+/// `EFI\nova-boot\themes\<name>` on the boot drive) is created first when it is not there.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn export_theme(
     app: tauri::AppHandle,
     picked: tauri::State<'_, Mutex<Picked>>,
@@ -763,12 +787,21 @@ pub async fn export_theme(
     theme_json: String,
     target: String,
     overwrite: bool,
+    create: Option<bool>,
 ) -> Result<ExportResult, String> {
     let (dir, target) = {
         let p = lock(&picked);
         (p.folder(&dir)?, p.folder(&target)?)
     };
-    check_target(&working_root(&app)?, &target)?;
+    let root = working_root(&app)?;
+    if create.unwrap_or(false) {
+        // Only once the theme is known to export, so a refused theme leaves no empty folders.
+        if let Err(problems) = check(&theme_json) {
+            return Ok(ExportResult::Invalid { problems });
+        }
+        create_target(&root, &target)?;
+    }
+    check_target(&root, &target)?;
     export_to(&dir, &theme_json, &target, overwrite, &app_resources(&app)?)
 }
 
@@ -961,6 +994,29 @@ mod tests {
         let names = referenced(json).unwrap();
         assert!(names.contains(&"icons/b.png".to_string()) && names.contains(&"icons/w.png".to_string()), "{names:?}");
         assert!(referenced(r#"{ "icons": { "beos": "../b.png" } }"#).is_err());
+    }
+
+    #[test]
+    fn extra_theme_folders_are_created_outside_the_working_area() {
+        let root = tmp("create-root");
+        let drive = tmp("create-drive");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&drive).unwrap();
+        let target = drive.join("EFI").join("nova-boot").join("themes").join("Space");
+        create_target(&root, &target).unwrap();
+        assert!(target.is_dir());
+        create_target(&root, &target).unwrap();
+        let inside = root.join("a").join("b");
+        assert!(create_target(&root, &inside).is_err());
+        assert!(!root.join("a").exists());
+    }
+
+    #[test]
+    fn referenced_lists_button_and_label_images() {
+        let json = r#"{ "buttons": [ { "image": "img/power.png" }, { "image": null } ], "labels": [ { "image": "img/logo.png" } ] }"#;
+        let names = referenced(json).unwrap();
+        assert!(names.contains(&"img/power.png".to_string()) && names.contains(&"img/logo.png".to_string()), "{names:?}");
+        assert!(referenced(r#"{ "labels": [ { "image": "C:/x.png" } ] }"#).is_err());
     }
 
     #[test]
@@ -1393,7 +1449,7 @@ mod tests {
             let animator = nova_render::anim::Animator { shown_at: 0, selected: 1, from, selected_at, launched_at };
             let pose = animator.pose(&exported, now);
             let mut out = Canvas::new(0, 0, Rgb(0, 0, 0));
-            let view = MenuView { entries: &entries, selected: 1, countdown: Some(5), pose: Some(&pose), clock: Some((9, 30)) };
+            let view = MenuView { entries: &entries, selected: 1, countdown: Some(5), pose: Some(&pose), clock: Some((9, 30)), focus: Focus::Menu, hover: None, pointer: None };
             Frame::new(&exported, &assets, 320, 180).render(&exported, &assets, &view, &mut out);
             let boot: Vec<u8> = out.pixels.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8, 255]).collect();
             assert!(app.rgba == boot, "differs at {now} ms");

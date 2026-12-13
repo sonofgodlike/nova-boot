@@ -59,7 +59,7 @@ pub enum Unread {
 
 /// The images buttons and labels show, with their paths in the theme (`buttons[0].image`), only
 /// as many as the theme may have.
-fn widget_images(theme: &Theme) -> impl Iterator<Item = (String, &String)> {
+pub fn widget_images(theme: &Theme) -> impl Iterator<Item = (String, &String)> {
     let buttons = theme.buttons.iter().take(crate::theme::MAX_BUTTONS).enumerate().filter_map(|(i, b)| Some((format!("buttons[{i}].image"), b.image.as_ref()?)));
     let labels = theme.labels.iter().take(crate::theme::MAX_LABELS).enumerate().filter_map(|(i, l)| Some((format!("labels[{i}].image"), l.image.as_ref()?)));
     buttons.chain(labels)

@@ -75,7 +75,8 @@ pub struct PreviewCache {
 }
 
 fn assets_key(theme: &Theme, dir: &Path) -> AssetsKey {
-    let names = theme.fonts.iter().map(|f| &f.file).chain(&theme.background.image).chain(theme.icons.values());
+    let widgets: Vec<&String> = nova_render::assets::widget_images(theme).map(|(_, name)| name).collect();
+    let names = theme.fonts.iter().map(|f| &f.file).chain(&theme.background.image).chain(theme.icons.values()).chain(widgets.iter().copied());
     let files = names
         .map(|name| {
             let meta = std::fs::metadata(dir.join(name)).ok();
@@ -233,7 +234,7 @@ pub fn render_at(
     let out = out.get_or_insert_with(|| Canvas::new(0, 0, Rgb(0, 0, 0)));
     let animator = motion.map(|m| Animator { shown_at: m.shown_at, selected, from: m.from, selected_at: m.selected_at, launched_at: m.launched_at });
     let pose = animator.zip(motion).map(|(a, m)| a.pose(&theme, m.now));
-    let view = MenuView { entries, selected, countdown, pose: pose.as_ref(), clock };
+    let view = MenuView { entries, selected, countdown, pose: pose.as_ref(), clock, focus: Default::default(), hover: None, pointer: None };
     frame.render(&theme, assets, &view, out);
     let clip = theme.background.image.as_deref().is_some_and(|name| assets.moves(name));
     let busy = animator.zip(motion).is_some_and(|(a, m)| a.busy(&theme, clip, entries.len(), m.now));

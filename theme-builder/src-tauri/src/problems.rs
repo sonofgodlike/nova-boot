@@ -7,7 +7,7 @@
 
 use crate::preview::PreviewProblem;
 use nova_render::motion::{EASINGS, MAX_COLUMNS, MAX_EFFECT_COLORS, MAX_ICON_SCALE, MAX_SPEED, MIN_SPEED};
-use nova_render::theme::{parse_theme, validate, Problem, Theme, MAX_FONTS, MAX_TEXT, MIN_TEXT};
+use nova_render::theme::{parse_theme, validate, Problem, Theme, MAX_BUTTONS, MAX_FONTS, MAX_LABELS, MAX_TEXT, MIN_TEXT};
 use serde_json::Value;
 
 /// The theme the app starts every new theme from (model.ts `defaultTheme`, kept in sync by Vitest).
@@ -110,6 +110,12 @@ fn examine(json: &str) -> (Option<Value>, Vec<PreviewProblem>) {
             let found = get(&value, &keys).cloned().unwrap_or(Value::Null);
             out.push(PreviewProblem { path: path_string(&keys), message: wrong_value(&keys, &raw, &found) });
         }
+        // A button or label with a wrong value is left out (the default theme has none to copy).
+        if let [Key::Field(f), Key::Index(i), ..] = keys.as_slice() {
+            if (f == "buttons" || f == "labels") && remove_at(&mut value, f, *i) {
+                continue;
+            }
+        }
         let Some(stand_in) = stand_in(&defaults, &keys, &raw) else { return (None, out) };
         if !set(&mut value, &keys, stand_in) {
             return (None, out);
@@ -211,9 +217,33 @@ fn fix(value: &mut Value, path: &str, defaults: &Value) -> bool {
                 _ => false,
             }
         }
+        // Too many buttons or labels: the first ones are kept.
+        [Key::Field(f)] if f == "buttons" || f == "labels" => {
+            let max = if f == "buttons" { MAX_BUTTONS } else { MAX_LABELS };
+            match value[f.as_str()].as_array_mut() {
+                Some(a) if a.len() > max => {
+                    a.truncate(max);
+                    true
+                }
+                _ => false,
+            }
+        }
+        // Anything else wrong with a button or label: it is left out.
+        [Key::Field(f), Key::Index(i), ..] if f == "buttons" || f == "labels" => remove_at(value, f, *i),
         // A background with a bad file name: the fallback colour.
         [Key::Field(a), Key::Field(b)] if a == "background" && b == "image" => set(value, &keys, Value::Null),
         _ => stand_in(defaults, &keys, "").is_some_and(|v| set(value, &keys, v)),
+    }
+}
+
+/// Removes item `i` of the list `field`; false when there is none.
+fn remove_at(value: &mut Value, field: &str, i: usize) -> bool {
+    match value[field].as_array_mut() {
+        Some(a) if i < a.len() => {
+            a.remove(i);
+            true
+        }
+        _ => false,
     }
 }
 
@@ -565,6 +595,32 @@ mod tests {
         assert_eq!(t.countdown.unwrap().font, "DejaVu Sans");
         // Values that were fine are kept.
         assert_eq!(t.menu.rect.x.pct, 30.0);
+    }
+
+    #[test]
+    fn broken_buttons_and_labels_are_left_out() {
+        let mut v = default_theme();
+        let rect = json!({ "x": {"pct": 0.0, "px": 0}, "y": {"pct": 0.0, "px": 0}, "w": {"pct": 0.0, "px": 40}, "h": {"pct": 0.0, "px": 40} });
+        let b = json!({ "color": "#000000", "opacity": 50, "radius": 4, "padding": 4 });
+        let font = v["menu"]["font"].clone();
+        let good = json!({ "rect": rect, "text": "Off", "font": font, "size": 16, "color": "#ffffff", "box": b, "focus_color": "#000000", "focus_box": b, "action": { "kind": "poweroff" } });
+        let mut bad_image = good.clone();
+        bad_image["image"] = json!("../x.png");
+        let mut bad_type = good.clone();
+        bad_type["size"] = json!("big");
+        let mut unknown_font = good.clone();
+        unknown_font["font"] = json!("Nope");
+        v["buttons"] = json!([bad_type, good.clone(), bad_image, unknown_font]);
+        v["labels"] = (0..20).map(|_| json!({ "rect": rect, "text": "{time}", "font": font, "size": 16, "color": "#ffffff", "align": "left" })).collect();
+        let (json, ps) = repair(&v.to_string()).unwrap();
+        let t = parse_theme(&json).unwrap_or_else(|p| panic!("repaired theme is not valid: {p:?}"));
+        assert_eq!(t.buttons.len(), 2, "{ps:?}");
+        assert_eq!(t.buttons[1].font, t.fonts[0].family);
+        assert_eq!(t.labels.len(), nova_render::theme::MAX_LABELS);
+        let paths: Vec<&str> = ps.iter().map(|p| p.path.as_str()).collect();
+        for p in ["buttons[0].size", "labels"] {
+            assert!(paths.contains(&p), "{p} missing from {paths:?}");
+        }
     }
 
     #[test]

@@ -278,9 +278,9 @@ pub struct Theme {
     pub icons: BTreeMap<String, String>,
     #[serde(default)]
     pub animation: Animation,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub buttons: Vec<Button>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub labels: Vec<Label>,
     #[serde(default)]
     pub pointer: Pointer,
