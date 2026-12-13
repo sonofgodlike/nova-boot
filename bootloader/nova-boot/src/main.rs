@@ -16,6 +16,7 @@ mod console;
 mod fs;
 mod gfx;
 mod launch;
+mod pointer;
 mod mp;
 mod themed;
 
@@ -119,6 +120,19 @@ fn main() -> Status {
                 }
             }
         }
+        // The mouse: hover selects; a click on an entry runs it, on a button presses it
+        // as Enter does.
+        if run_now.is_none() && pressed.is_none() {
+            if let Some(s) = &mut screen {
+                let m = s.mouse(&mut menu, frame_start);
+                redraw |= m.redraw;
+                run_now = m.run;
+                if let Some(outcome) = m.press {
+                    menu.stop_countdown();
+                    pressed = Some(outcome);
+                }
+            }
+        }
         if let (Some(outcome), Some(s)) = (pressed, &mut screen) {
             match outcome {
                 ButtonOutcome::Nothing | ButtonOutcome::ShowThemeList => {}
@@ -201,7 +215,7 @@ fn main() -> Status {
             let spent = clock.now_ms().saturating_sub(frame_start);
             clock.wait(FRAME_MS.saturating_sub(spent));
         } else {
-            clock.wait(POLL_MS);
+            clock.wait(screen.as_ref().map_or(POLL_MS, |s| s.idle_ms(POLL_MS)));
         }
     }
 }

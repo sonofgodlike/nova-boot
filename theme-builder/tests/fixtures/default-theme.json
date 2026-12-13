@@ -111,5 +111,12 @@
       "duration_ms": 350,
       "easing": "ease-in-cubic"
     }
+  },
+  "pointer": {
+    "enabled": true,
+    "style": "arrow",
+    "color": "#ffffff",
+    "size": 24,
+    "image": null
   }
 }

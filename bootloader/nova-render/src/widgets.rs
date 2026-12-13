@@ -210,29 +210,16 @@ pub fn draw_theme_list(out: &mut Canvas, theme: &Theme, assets: &Assets, names: 
     out.set_clip(None);
     out.fill_rect_alpha(clamp_rect(0, 0, w, h), Rgb(0, 0, 0), 128);
     let m = &theme.menu;
-    let dark = Box_ { color: Rgb(16, 16, 16), opacity: 90, radius: 16, padding: 20, glass: None };
-    let panel = m.panel.as_ref().filter(|p| p.opacity >= 60).unwrap_or(&dark);
     let (font, size) = (m.font.as_str(), m.size);
-    let heading = "Themes";
-    let (_, text_h) = measure(assets, font, size, heading);
-    let row_h = (m.item_height as i64).max(text_h as i64 + 2 * m.highlight.padding as i64).max(1);
-    let gap = m.spacing as i64;
-    let pad = panel.padding as i64;
-    let rows = names.len().clamp(1, LIST_ROWS) as i64;
-    let widest = names.iter().map(|n| measure(assets, font, size, n).0 as i64).chain([measure(assets, font, size, heading).0 as i64]).max().unwrap_or(0);
-    let bw = (widest + 2 * pad + 2 * m.highlight.padding as i64).clamp((w / 4).min(320), w * 9 / 10);
-    let bh = (2 * pad + text_h as i64 + gap + rows * (row_h + gap) - gap).min(h * 9 / 10);
-    let r = clamp_rect((w - bw) / 2, (h - bh) / 2, bw, bh);
+    let l = list_layout(theme, assets, w, h, names, selected);
+    let (r, inner, text_h, row_h, gap, first, selected) = (l.r, l.inner, l.text_h, l.row_h, l.gap, l.first, l.selected);
     out.set_clip(Some(r));
-    draw_box(out, r, panel, 255);
-    let inner = inset(r, panel.padding);
+    draw_box(out, r, l.panel(theme), 255);
     let max_w = (inner.w as i64 - 2 * m.highlight.padding as i64).clamp(0, i32::MAX as i64) as i32;
-    let title = fit_text(assets, font, size, heading, inner.w.max(0));
+    let title = fit_text(assets, font, size, "Themes", inner.w.max(0));
     let tw = measure(assets, font, size, &title).0 as i64;
     draw_text_alpha(out, assets, font, size, &title, (inner.x as i64 + (inner.w as i64 - tw) / 2) as i32, inner.y, m.color, 160);
-    let selected = selected.min(names.len().saturating_sub(1));
-    let first = (selected + 1).saturating_sub(LIST_ROWS);
-    let mut y = inner.y as i64 + text_h as i64 + gap;
+    let mut y = l.rows_y;
     for (i, name) in names.iter().enumerate().skip(first).take(LIST_ROWS) {
         let row = clamp_rect(inner.x as i64, y, inner.w as i64, row_h);
         let colour = if i == selected {
@@ -247,6 +234,65 @@ pub fn draw_theme_list(out: &mut Canvas, theme: &Theme, assets: &Assets, names: 
         y += row_h + gap;
     }
     out.set_clip(None);
+}
+
+/// Where the theme list puts its box and rows (shared by drawing and the mouse).
+struct ListLayout {
+    r: PxRect,
+    inner: PxRect,
+    text_h: i32,
+    row_h: i64,
+    gap: i64,
+    first: usize,
+    selected: usize,
+    /// Top of the first shown row.
+    rows_y: i64,
+}
+
+impl ListLayout {
+    fn panel<'a>(&self, theme: &'a Theme) -> &'a Box_ {
+        theme.menu.panel.as_ref().filter(|p| p.opacity >= 60).unwrap_or(&DARK_LIST)
+    }
+}
+
+const DARK_LIST: Box_ = Box_ { color: Rgb(16, 16, 16), opacity: 90, radius: 16, padding: 20, glass: None };
+
+fn list_layout(theme: &Theme, assets: &Assets, w: i64, h: i64, names: &[String], selected: usize) -> ListLayout {
+    let m = &theme.menu;
+    let panel = m.panel.as_ref().filter(|p| p.opacity >= 60).unwrap_or(&DARK_LIST);
+    let (font, size) = (m.font.as_str(), m.size);
+    let heading = "Themes";
+    let (_, text_h) = measure(assets, font, size, heading);
+    let row_h = (m.item_height as i64).max(text_h as i64 + 2 * m.highlight.padding as i64).max(1);
+    let gap = m.spacing as i64;
+    let pad = panel.padding as i64;
+    let rows = names.len().clamp(1, LIST_ROWS) as i64;
+    let widest = names.iter().map(|n| measure(assets, font, size, n).0 as i64).chain([measure(assets, font, size, heading).0 as i64]).max().unwrap_or(0);
+    let bw = (widest + 2 * pad + 2 * m.highlight.padding as i64).clamp((w / 4).min(320), w * 9 / 10);
+    let bh = (2 * pad + text_h as i64 + gap + rows * (row_h + gap) - gap).min(h * 9 / 10);
+    let r = clamp_rect((w - bw) / 2, (h - bh) / 2, bw, bh);
+    let inner = inset(r, panel.padding);
+    let selected = selected.min(names.len().saturating_sub(1));
+    let first = (selected + 1).saturating_sub(LIST_ROWS);
+    ListLayout { r, inner, text_h, row_h, gap, first, selected, rows_y: inner.y as i64 + text_h as i64 + gap }
+}
+
+/// The theme list's row under (`x`, `y`) on a `w` x `h` screen, when the list shows `names` with
+/// `selected` marked (the mouse picks a theme with this).
+pub fn theme_list_row_at(theme: &Theme, assets: &Assets, w: u32, h: u32, names: &[String], selected: usize, x: i32, y: i32) -> Option<usize> {
+    if names.is_empty() || w == 0 || h == 0 {
+        return None;
+    }
+    let l = list_layout(theme, assets, w as i64, h as i64, names, selected);
+    let mut top = l.rows_y;
+    for i in l.first..names.len().min(l.first + LIST_ROWS) {
+        let row = clamp_rect(l.inner.x as i64, top, l.inner.w as i64, l.row_h);
+        if x >= row.x && y >= row.y && (x as i64) < row.x as i64 + row.w as i64 && (y as i64) < row.y as i64 + row.h as i64 {
+            return Some(i);
+        }
+        top += l.row_h + l.gap;
+    }
+    None
 }
 
 /// A short message in a dark rounded box near the bottom of the screen, centred, in the menu's

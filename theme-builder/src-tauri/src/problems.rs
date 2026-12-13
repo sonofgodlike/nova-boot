@@ -151,6 +151,10 @@ fn stand_in_defaults() -> Value {
     if d["background"]["effect"].is_null() {
         d["background"]["effect"] = serde_json::json!({ "kind": "gradient", "speed": 100, "density": 50, "colors": [], "seed": 0 });
     }
+    // The mouse pointer is optional in a theme, so the default theme has none; give a wrong one a stand-in.
+    if d.get("pointer").is_none() {
+        d["pointer"] = serde_json::json!({ "enabled": true, "style": "arrow", "color": "#ffffff", "size": 24, "image": null });
+    }
     d
 }
 
@@ -232,6 +236,8 @@ fn fix(value: &mut Value, path: &str, defaults: &Value) -> bool {
         [Key::Field(f), Key::Index(i), ..] if f == "buttons" || f == "labels" => remove_at(value, f, *i),
         // A background with a bad file name: the fallback colour.
         [Key::Field(a), Key::Field(b)] if a == "background" && b == "image" => set(value, &keys, Value::Null),
+        // A pointer image with a bad file name: the drawn pointer instead.
+        [Key::Field(a), Key::Field(b)] if a == "pointer" && b == "image" => set(value, &keys, Value::Null),
         _ => stand_in(defaults, &keys, "").is_some_and(|v| set(value, &keys, v)),
     }
 }
@@ -726,6 +732,27 @@ mod tests {
         assert_eq!((a.speed, a.selected.icon_scale, a.idle.period_ms, t.menu.columns), (100, 100, 2400, 4));
         let e = t.background.effect.unwrap();
         assert_eq!((e.speed, e.density, e.colors.len()), (100, 50, 4));
+    }
+
+    /// A wrong pointer setting gets a message and is repaired; a theme without one is fine.
+    #[test]
+    fn pointer_mistakes_are_reported_and_repaired() {
+        let mut v = default_theme();
+        v.as_object_mut().unwrap().remove("pointer");
+        assert!(check(&v.to_string()).is_ok(), "an older theme without a pointer is fine");
+        let mut v = default_theme();
+        v["pointer"] = json!({ "enabled": true, "style": "hand", "color": "#ffffff", "size": 500, "image": "../x.png" });
+        let ps = problems(&v);
+        assert_plain(&ps);
+        for path in ["pointer.style", "pointer.size", "pointer.image"] {
+            assert!(ps.iter().any(|(p, _)| p == path), "{path} missing from {ps:?}");
+        }
+        let (json, _) = repair(&v.to_string()).unwrap();
+        let t = parse_theme(&json).unwrap_or_else(|p| panic!("repaired theme is not valid: {p:?}"));
+        assert_eq!((t.pointer.size, t.pointer.image), (24, None));
+        let mut v = default_theme();
+        v["pointer"] = json!({ "enabled": "yes", "color": "#ffffff", "size": "big" });
+        assert!(parse_theme(&repair(&v.to_string()).unwrap().0).is_ok());
     }
 
     #[test]

@@ -167,6 +167,11 @@ impl Frame {
                 draw_image_alpha(out, image, z, alpha(2 * (ONE - p)));
             }
         }
+        // Last, over everything (the exit fade too).
+        if let Some((px, py)) = view.pointer {
+            out.set_clip(None);
+            crate::cursor::draw_pointer(out, &theme.pointer, assets, px, py);
+        }
     }
 }
 
@@ -177,6 +182,24 @@ pub fn menu_columns(theme: &Theme, w: u32, h: u32, count: usize) -> usize {
     let m = &theme.menu;
     let area = inset(rect_px(&m.rect, w, h), m.panel.as_ref().map_or(0, |p| p.padding));
     place(m, area, count, 0).map_or(1, |p| p.columns())
+}
+
+/// What is under (`x`, `y`) on a `w` x `h` screen: a button (they are drawn over the menu, so they
+/// win) or one of the `count` menu entries, laid out as [`Frame::render`] lays them out with
+/// `selected` chosen (the menu scrolls to show it). `None` outside both.
+pub fn hit_test(theme: &Theme, w: u32, h: u32, count: usize, selected: usize, x: i32, y: i32) -> Option<Hit> {
+    if let Some(i) = crate::widgets::button_at(theme, w, h, x, y) {
+        return Some(Hit::Button(i));
+    }
+    let m = &theme.menu;
+    let menu = rect_px(&m.rect, w, h);
+    let inside = |r: PxRect| x >= r.x && y >= r.y && (x as i64) < r.x as i64 + r.w as i64 && (y as i64) < r.y as i64 + r.h as i64;
+    // The menu draws clipped to its rect: nothing outside it can be hit.
+    if !inside(menu) {
+        return None;
+    }
+    let placed = place(m, inset(menu, m.panel.as_ref().map_or(0, |p| p.padding)), count, selected)?;
+    (placed.first..placed.first + placed.visible).find(|&i| inside(placed.rect(i))).map(Hit::Entry)
 }
 
 /// How far the animations have got in one frame. Without a pose everything is settled: as at the
@@ -424,6 +447,14 @@ fn draw_menu<'a>(out: &mut Canvas, theme: &Theme, assets: &'a Assets, view: &Men
     let f = fade(alpha(e), alpha(motion.breathe()));
     let a = fade(fade(opacity_to_alpha(m.highlight.opacity), alpha(e)), alpha(motion.breathe()));
     draw_highlight(out, m.highlight_style, grow_rect(shift(hl, motion.offset(e)), motion.pop()), &m.highlight, a, f, motion.sweep());
+    // The entry under the mouse pointer: the highlight, faint.
+    if let Some(Hit::Entry(i)) = view.hover {
+        if i != selected && (first..first + placed.visible).contains(&i) {
+            let e = motion.entrance(i - first);
+            let faint = (opacity_to_alpha(m.highlight.opacity) as u32 * 35 / 100) as u8;
+            out.fill_round_rect_alpha(shift(placed.rect(i), motion.offset(e)), m.highlight.radius, m.highlight.color, fade(faint, alpha(e)));
+        }
+    }
 
     let icon_size = if m.show_icons { m.icon_size as i64 } else { 0 };
     let (_, text_h) = measure(assets, &m.font, m.size, "");

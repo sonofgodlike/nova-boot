@@ -6,7 +6,7 @@
 
 import type { Len, Problem, Rect, TextEl, Theme, ViewEntry } from "./model";
 
-export type ElementId = "background" | "menu" | "title" | "countdown" | "hint" | "icons" | "animation" | "buttons" | "labels";
+export type ElementId = "background" | "menu" | "title" | "countdown" | "hint" | "icons" | "animation" | "buttons" | "labels" | "pointer";
 export type TextId = "title" | "countdown" | "hint";
 export type Handle = "n" | "s" | "e" | "w" | "ne" | "nw" | "se" | "sw";
 

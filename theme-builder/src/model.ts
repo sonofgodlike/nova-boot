@@ -204,6 +204,9 @@ export const LIMITS = {
   maxFontBytes: 20 * 1024 * 1024,
 } as const;
 
+/** The mouse pointer's size range in theme.rs (`MIN_POINTER`, `MAX_POINTER`). */
+export const POINTER_LIMITS = { min: 8, max: 96 } as const;
+
 /** The limits in motion.rs. */
 export const MOTION_LIMITS = {
   minSpeed: 25,
@@ -253,6 +256,20 @@ export const DEFAULT_FONT: FontRef = { file: "DejaVuSans.ttf", family: "DejaVu S
 
 const at = (pct: number): Len => ({ pct, px: 0 });
 
+/** The mouse pointer of a theme that does not say: on, a white arrow of 24 px (as theme.rs `Pointer::default`). */
+export function defaultPointer(): Pointer {
+  return { enabled: true, style: "arrow", color: "#ffffff", size: 24, image: null };
+}
+
+/**
+ * The theme's mouse pointer with every missing field at its default. A theme without a `pointer`
+ * section has the default one (as theme.rs reads it); the theme itself is not changed, so
+ * themes written before the pointer existed stay as they are until the pointer is edited.
+ */
+export function pointerOf(theme: Theme): Pointer {
+  return { ...defaultPointer(), ...theme.pointer };
+}
+
 /** A new theme over `backgroundFile`: a plain list menu, a title and a countdown. */
 export function defaultTheme(backgroundFile: string): Theme {
   const family = DEFAULT_FONT.family;
@@ -281,6 +298,7 @@ export function defaultTheme(backgroundFile: string): Theme {
     hint: null,
     icons: {},
     animation: defaultAnimation(),
+    pointer: defaultPointer(),
   };
 }
 
