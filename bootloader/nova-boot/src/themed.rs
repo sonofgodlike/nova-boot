@@ -51,7 +51,8 @@ pub fn try_load(own: Handle) -> Result<(Theme, Assets, Vec<Problem>), String> {
         Err(fs::ReadError::TooBig { size, .. }) => Err(Unread::TooBig(size)),
         Err(fs::ReadError::Failed(_)) => Err(Unread::Missing),
     };
-    let (assets, problems) = Assets::load_checked(&theme, &read);
+    let (mut assets, problems) = Assets::load_checked(&theme, &read);
+    assets.set_parallel(crate::mp::parallel());
     if !assets.has_font(&theme.menu.font) {
         // Only the message: the notice is cut at the screen width.
         let why = match problems.iter().find(|p| p.path.starts_with("fonts")) {
