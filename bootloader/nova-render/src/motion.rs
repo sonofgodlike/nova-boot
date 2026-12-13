@@ -265,4 +265,14 @@ pub enum HighlightStyle {
     Underline,
     /// A 4 px bar at the item's left.
     Bar,
+    /// A soft glow around the item.
+    Glow,
+    /// A fully rounded pill that stretches as it slides to the new item.
+    Pill,
+    /// The selected item grows a little, then settles.
+    Pop,
+    /// A light sweep crosses the selected item.
+    Shine,
+    /// The highlight overshoots the new item and springs back.
+    Bounce,
 }

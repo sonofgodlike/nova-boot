@@ -150,7 +150,7 @@ fn run(args: &[String]) -> Result<(), String> {
     let prepared = start.elapsed();
     let mut out = Canvas::new(0, 0, Rgb(0, 0, 0));
     let pose = a.pose();
-    let view = MenuView { entries: &a.entries, selected: a.selected, countdown: a.countdown, pose: pose.as_ref(), clock: a.clock };
+    let view = MenuView { entries: &a.entries, selected: a.selected, countdown: a.countdown, pose: pose.as_ref(), clock: a.clock, focus: Default::default(), hover: None, pointer: None };
     frame.render(&theme, &assets, &view, &mut out);
     let rendered = start.elapsed() - prepared;
 

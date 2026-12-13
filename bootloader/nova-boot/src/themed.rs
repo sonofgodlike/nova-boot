@@ -139,7 +139,7 @@ impl Screen {
         let mut out = Canvas::new(0, 0, Rgb(0, 0, 0));
         // One frame drawn here, unseen, rasterises the glyphs the menu uses,
         // so the reported frame times are what every frame costs.
-        let view = MenuView { entries: &entries, selected: 0, countdown: None, pose: None, clock: None };
+        let view = MenuView { entries: &entries, selected: 0, countdown: None, pose: None, clock: None, focus: Default::default(), hover: None, pointer: None };
         frame.render(&theme, &assets, &view, &mut out);
         let prepare_us = clock.now_us().saturating_sub(start);
         let clip = theme.background.image.as_deref().is_some_and(|name| assets.moves(name));
@@ -238,7 +238,7 @@ impl Screen {
         let started = self.clock.now_us();
         let pose = self.animator.pose(&self.theme, now);
         let clock = self.wall_clock(now);
-        let view = MenuView { entries: &self.entries, selected: menu.selected, countdown: menu.countdown, pose: Some(&pose), clock };
+        let view = MenuView { entries: &self.entries, selected: menu.selected, countdown: menu.countdown, pose: Some(&pose), clock, focus: Default::default(), hover: None, pointer: None };
         self.frame.render(&self.theme, &self.assets, &view, &mut self.out);
         let rendered = self.clock.now_us();
         if !self.gfx.present(&mut self.out) {

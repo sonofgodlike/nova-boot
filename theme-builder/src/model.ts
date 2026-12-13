@@ -22,7 +22,8 @@ export type Rgb = string;
 export type Fit = "fill" | "fit" | "stretch" | "center";
 export type Align = "left" | "center" | "right";
 export type MenuLayout = "list" | "row" | "grid";
-export type HighlightStyle = "fill" | "outline" | "underline" | "bar";
+export type HighlightStyle = "fill" | "outline" | "underline" | "bar" | "glow" | "pill" | "pop" | "shine" | "bounce";
+export type PointerStyle = "arrow" | "dot" | "ring";
 export type EntranceStyle = "none" | "fade" | "rise" | "slide";
 export type IdleStyle = "none" | "breathe";
 export type ExitStyle = "none" | "fade" | "zoom";
@@ -64,6 +65,62 @@ export interface Box {
   opacity: number;
   radius: number;
   padding: number;
+  /** Frosted glass look; absent or null is a plain fill. */
+  glass?: Glass | null;
+}
+
+/** `Glass` in theme.rs. */
+export interface Glass {
+  /** 0-64 px, 0 = no blur. */
+  blur: number;
+  tint: Rgb;
+  /** 0-100 */
+  tint_opacity: number;
+  /** 0-100 */
+  shine: number;
+  border: Rgb;
+  /** 0-100 */
+  border_opacity: number;
+}
+
+export type ButtonAction =
+  | { kind: "poweroff" }
+  | { kind: "restart" }
+  | { kind: "firmware" }
+  | { kind: "boot"; title: string }
+  | { kind: "theme"; next: boolean };
+
+export interface Button {
+  rect: Rect;
+  image: string | null;
+  text: string | null;
+  font: string;
+  size: number;
+  color: Rgb;
+  box: Box;
+  focus_color: Rgb;
+  focus_box: Box;
+  action: ButtonAction;
+}
+
+export interface Label {
+  rect: Rect;
+  image: string | null;
+  text: string | null;
+  font: string;
+  size: number;
+  color: Rgb;
+  align: Align;
+  box: Box | null;
+}
+
+export interface Pointer {
+  enabled: boolean;
+  style: PointerStyle;
+  color: Rgb;
+  /** 8-96 px */
+  size: number;
+  image: string | null;
 }
 
 export interface Menu {
@@ -105,6 +162,9 @@ export interface Theme {
   /** Icon class (one of `LIMITS.iconClasses`) to image file name. */
   icons: Record<string, string>;
   animation: Animation;
+  buttons?: Button[];
+  labels?: Label[];
+  pointer?: Pointer;
 }
 
 export interface Animation {

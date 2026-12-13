@@ -29,6 +29,30 @@ pub struct MenuView<'a> {
     pub pose: Option<&'a Pose>,
     /// Hour and minute, shown where a text holds `{time}`.
     pub clock: Option<(u8, u8)>,
+    /// Which part has the keyboard focus: the menu, or a button.
+    pub focus: Focus,
+    /// What the mouse pointer is over.
+    pub hover: Option<Hit>,
+    /// Where to draw the mouse pointer; `None` hides it.
+    pub pointer: Option<(i32, i32)>,
+}
+
+/// Which part of the screen has the keyboard focus.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Focus {
+    #[default]
+    Menu,
+    /// The button at this index of [`Theme::buttons`].
+    Button(usize),
+}
+
+/// A thing on screen the pointer can be over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hit {
+    /// Menu entry at this index.
+    Entry(usize),
+    /// Button at this index of [`Theme::buttons`].
+    Button(usize),
 }
 
 /// The parts of a frame that stay the same for one theme and size: the background, scaled and
@@ -235,7 +259,10 @@ fn lerp_rect(a: PxRect, b: PxRect, p: i32) -> PxRect {
 fn draw_highlight(out: &mut Canvas, style: HighlightStyle, r: PxRect, hl: &Box_, a: u8) {
     let edge = |x: i64, y: i64, w: i64, h: i64| rect(x, y, w.min(r.w as i64), h.min(r.h as i64));
     match style {
-        HighlightStyle::Fill => out.fill_round_rect_alpha(r, hl.radius, hl.color, a),
+        // Glow, Pill, Pop, Shine and Bounce draw as Fill until they are built.
+        HighlightStyle::Fill | HighlightStyle::Glow | HighlightStyle::Pill | HighlightStyle::Pop | HighlightStyle::Shine | HighlightStyle::Bounce => {
+            out.fill_round_rect_alpha(r, hl.radius, hl.color, a)
+        }
         HighlightStyle::Outline => out.stroke_round_rect(r, hl.radius, 2, hl.color, a),
         HighlightStyle::Underline => {
             let bar = edge(r.x as i64, r.y as i64 + r.h as i64 - 3.min(r.h as i64), r.w as i64, 3);
@@ -433,7 +460,7 @@ mod tests {
     fn draw(t: &Theme, a: &Assets, w: u32, h: u32, e: &[ViewEntry], selected: usize, countdown: Option<u32>) -> Canvas {
         let frame = Frame::new(t, a, w, h);
         let mut out = Canvas::new(1, 1, Rgb(0, 0, 0));
-        frame.render(t, a, &MenuView { entries: e, selected, countdown, pose: None, clock: None }, &mut out);
+        frame.render(t, a, &MenuView { entries: e, selected, countdown, pose: None, clock: None, focus: Default::default(), hover: None, pointer: None }, &mut out);
         assert_eq!((out.width, out.height, out.pixels.len()), (w, h, w as usize * h as usize));
         out
     }
@@ -667,12 +694,12 @@ mod tests {
         let mut out = Canvas::new(0, 0, Rgb(0, 0, 0));
         let mut first = None;
         for i in 0..60 {
-            frame.render(&t, &no_bg, &MenuView { entries: &e, selected: i % 4, countdown: Some(5), pose: None, clock: None }, &mut out);
+            frame.render(&t, &no_bg, &MenuView { entries: &e, selected: i % 4, countdown: Some(5), pose: None, clock: None, focus: Default::default(), hover: None, pointer: None }, &mut out);
             if i == 0 {
                 first = Some(out.pixels.clone());
             }
         }
-        frame.render(&t, &no_bg, &MenuView { entries: &e, selected: 0, countdown: Some(5), pose: None, clock: None }, &mut out);
+        frame.render(&t, &no_bg, &MenuView { entries: &e, selected: 0, countdown: Some(5), pose: None, clock: None, focus: Default::default(), hover: None, pointer: None }, &mut out);
         assert!(Some(&out.pixels) == first.as_ref());
         assert!(out.pixels == draw(&t, &a, 320, 180, &e, 0, Some(5)).pixels);
     }
@@ -689,7 +716,7 @@ mod tests {
         let no_panel = theme_with(|v| v["menu"]["panel"] = serde_json::Value::Null);
         let mut out = Canvas::new(0, 0, Rgb(0, 0, 0));
         for other in [&moved, &rounder, &no_panel, &t] {
-            frame.render(other, &a, &MenuView { entries: &e, selected: 1, countdown: Some(5), pose: None, clock: None }, &mut out);
+            frame.render(other, &a, &MenuView { entries: &e, selected: 1, countdown: Some(5), pose: None, clock: None, focus: Default::default(), hover: None, pointer: None }, &mut out);
             assert!(out.pixels == draw(other, &a, 320, 180, &e, 1, Some(5)).pixels);
         }
     }
@@ -774,7 +801,7 @@ mod tests {
     fn draw_at(t: &Theme, a: &Assets, w: u32, h: u32, e: &[ViewEntry], selected: usize, pose: Option<Pose>, clock: Option<(u8, u8)>) -> Canvas {
         let frame = Frame::new(t, a, w, h);
         let mut out = Canvas::new(1, 1, Rgb(0, 0, 0));
-        frame.render(t, a, &MenuView { entries: e, selected, countdown: Some(5), pose: pose.as_ref(), clock }, &mut out);
+        frame.render(t, a, &MenuView { entries: e, selected, countdown: Some(5), pose: pose.as_ref(), clock, focus: Default::default(), hover: None, pointer: None }, &mut out);
         out
     }
 
@@ -1114,7 +1141,7 @@ mod tests {
             let start = std::time::Instant::now();
             for i in 0..frames {
                 let p = Pose { time_ms: 10_000 + i * 33, from: 1, since_select_ms: 10_000, exit_ms: None };
-                frame.render(&t, &a, &MenuView { entries: &e, selected: 1, countdown: Some(5), pose: Some(&p), clock: Some((7, 5)) }, &mut out);
+                frame.render(&t, &a, &MenuView { entries: &e, selected: 1, countdown: Some(5), pose: Some(&p), clock: Some((7, 5)), focus: Default::default(), hover: None, pointer: None }, &mut out);
             }
             println!("heavy {effect}: {:.2} ms per frame", start.elapsed().as_secs_f64() * 1000.0 / frames as f64);
         }

@@ -135,7 +135,7 @@ mod tests {
             size: 16,
             color: Rgb(255, 255, 255),
             selected_color: Rgb(0, 0, 0),
-            highlight: Box_ { color: Rgb(255, 255, 0), opacity: 100, radius: 0, padding: 0 },
+            highlight: Box_ { color: Rgb(255, 255, 0), opacity: 100, radius: 0, padding: 0, glass: None },
             panel: None,
             icon_size: 0,
             show_icons: false,

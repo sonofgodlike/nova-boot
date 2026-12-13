@@ -118,6 +118,113 @@ pub struct Box_ {
     pub opacity: u8,
     pub radius: u16,
     pub padding: u16,
+    /// Frosted glass look; `None` is a plain fill.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glass: Option<Glass>,
+}
+
+/// Frosted glass, usable on the panel, the highlight and buttons.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Glass {
+    /// Blur radius of what is behind, 0-64 px (0 = no blur).
+    #[serde(default)]
+    pub blur: u8,
+    /// Colour laid over the blur, at `tint_opacity` 0-100.
+    pub tint: Rgb,
+    #[serde(default)]
+    pub tint_opacity: u8,
+    /// Strength 0-100 of the light shine along the top edge.
+    #[serde(default)]
+    pub shine: u8,
+    /// Thin border colour, at `border_opacity` 0-100 (0 = none).
+    pub border: Rgb,
+    #[serde(default)]
+    pub border_opacity: u8,
+}
+
+pub const MAX_BLUR: u8 = 64;
+pub const MAX_BUTTONS: usize = 16;
+pub const MAX_LABELS: usize = 16;
+
+/// What a button does when pressed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum ButtonAction {
+    Poweroff,
+    Restart,
+    /// Restart into the firmware (BIOS) settings.
+    Firmware,
+    /// Start the menu entry whose title is `title`.
+    Boot { title: String },
+    /// Switch theme: `next` cycles the themes on the drive, else opens the theme list.
+    Theme {
+        #[serde(default)]
+        next: bool,
+    },
+}
+
+/// A clickable button: an image, a text, or both (image left of text).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Button {
+    pub rect: Rect,
+    #[serde(default)]
+    pub image: Option<String>,
+    #[serde(default)]
+    pub text: Option<String>,
+    pub font: String,
+    pub size: u16,
+    pub color: Rgb,
+    /// Background box; its `glass` gives the glass look.
+    pub r#box: Box_,
+    /// Text colour and box while hovered or focused.
+    pub focus_color: Rgb,
+    pub focus_box: Box_,
+    pub action: ButtonAction,
+}
+
+/// Text and/or a picture placed anywhere; never clickable. Text may hold `{time}`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Label {
+    pub rect: Rect,
+    #[serde(default)]
+    pub image: Option<String>,
+    #[serde(default)]
+    pub text: Option<String>,
+    pub font: String,
+    pub size: u16,
+    pub color: Rgb,
+    pub align: Align,
+    #[serde(default)]
+    pub r#box: Option<Box_>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PointerStyle {
+    #[default]
+    Arrow,
+    Dot,
+    Ring,
+}
+
+/// The mouse pointer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Pointer {
+    pub enabled: bool,
+    #[serde(default)]
+    pub style: PointerStyle,
+    pub color: Rgb,
+    /// 8-96 px.
+    pub size: u16,
+    /// An image used instead of `style`.
+    #[serde(default)]
+    pub image: Option<String>,
+}
+
+impl Default for Pointer {
+    fn default() -> Pointer {
+        Pointer { enabled: true, style: PointerStyle::Arrow, color: Rgb(255, 255, 255), size: 24, image: None }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -171,6 +278,12 @@ pub struct Theme {
     pub icons: BTreeMap<String, String>,
     #[serde(default)]
     pub animation: Animation,
+    #[serde(default)]
+    pub buttons: Vec<Button>,
+    #[serde(default)]
+    pub labels: Vec<Label>,
+    #[serde(default)]
+    pub pointer: Pointer,
 }
 
 /// One thing wrong with a theme; `path` is like `menu.size` (empty for whole-file errors).
@@ -391,7 +504,7 @@ mod tests {
         assert_eq!(t.menu.layout, MenuLayout::List);
         assert_eq!((t.menu.item_height, t.menu.spacing, t.menu.size), (48, 8, 24));
         assert_eq!(t.menu.selected_color, Rgb(0, 0, 0));
-        assert_eq!(t.menu.highlight, Box_ { color: Rgb(0xff, 0xcc, 0), opacity: 90, radius: 6, padding: 4 });
+        assert_eq!(t.menu.highlight, Box_ { color: Rgb(0xff, 0xcc, 0), opacity: 90, radius: 6, padding: 4, glass: None });
         assert_eq!(t.menu.panel.as_ref().unwrap().padding, 16);
         assert_eq!((t.menu.icon_size, t.menu.show_icons), (32, true));
         let title = t.title.as_ref().unwrap();
