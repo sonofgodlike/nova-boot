@@ -7,18 +7,34 @@
 //! them when the start failed. Without MP Services, with fewer than two usable APs, or when
 //! arenas cannot be reserved, everything runs on the BSP ([`Serial`]).
 //!
-//! APs never call UEFI: jobs only compute, and allocate from the arena.
+//! APs never call UEFI: jobs only compute, and allocate from the arena (emptied before each
+//! job). Work that may need more memory than an arena has is kept off the APs
+//! ([`Parallel::job_memory_limit`]).
+//!
+//! A run has [`RUN_TIMEOUT`]. It is reached only when an AP is stuck, e.g. parked by the panic
+//! handler after a job panicked. The firmware then stops the APs (PI: the procedure "is
+//! terminated" on APs that did not finish), the MP path is marked broken and the BSP runs the
+//! jobs left, and from then on everything. Jobs a stopped AP had taken are never finished: their
+//! part of the output (a band of the frame, a video strip) shows whatever was half written,
+//! for that one frame. The `Run` is leaked rather than freed then, and the arenas stay claimed,
+//! in case firmware fails to stop an AP; but such an AP would still be running a job whose
+//! closure the BSP has left, which nothing here can make safe.
 
 use alloc::boxed::Box;
 use alloc::format;
 use core::ffi::c_void;
 use core::sync::atomic::{fence, AtomicBool, AtomicPtr, AtomicUsize, Ordering};
+use core::time::Duration;
 use nova_render::par::{Parallel, Serial};
 use uefi::boot::{self, AllocateType, MemoryType};
 use uefi::proto::pi::mp::MpServices;
 
 use crate::arena;
 use crate::themed::serial_log;
+
+/// How long the APs get for one run's jobs. A run (decoding a frame's video strips, or drawing
+/// a frame's bands) takes milliseconds on real hardware.
+const RUN_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub struct MpParallel {
     mp: *const MpServices,
@@ -42,13 +58,17 @@ struct Run<'a> {
     on_aps: AtomicUsize,
 }
 
-/// Runs jobs until none are left; returns how many it ran.
-fn take_jobs(run: &Run) -> usize {
+/// Runs jobs until none are left; returns how many it ran. On an AP, each job starts with an
+/// empty arena.
+fn take_jobs(run: &Run, on_ap: bool) -> usize {
     let mut done = 0;
     loop {
         let i = run.next.fetch_add(1, Ordering::AcqRel);
         if i >= run.jobs {
             return done;
+        }
+        if on_ap {
+            arena::job_start();
         }
         (run.job)(i);
         done += 1;
@@ -57,9 +77,10 @@ fn take_jobs(run: &Run) -> usize {
 
 /// Runs on its own stack on an AP.
 extern "efiapi" fn ap_work(arg: *mut c_void) {
-    // SAFETY: `arg` is the `Run` on the BSP's stack, alive until StartupAllAPs returns.
+    // SAFETY: `arg` is the BSP's `Run`, alive until StartupAllAPs returns (and leaked if it
+    // timed out).
     let run = unsafe { &*(arg as *const Run) };
-    let done = take_jobs(run);
+    let done = take_jobs(run, true);
     run.on_aps.fetch_add(done, Ordering::AcqRel);
 }
 
@@ -90,25 +111,43 @@ impl Parallel for MpParallel {
         self.workers
     }
 
+    fn job_memory_limit(&self) -> Option<usize> {
+        Some(arena::HEAP_BYTES)
+    }
+
     fn run(&self, jobs: usize, job: &(dyn Fn(usize) + Sync)) {
-        let run = Run { job, jobs, next: AtomicUsize::new(0), on_aps: AtomicUsize::new(0) };
+        // On the heap, so that it can be leaked if the APs do not all return.
+        let run = Box::new(Run { job, jobs, next: AtomicUsize::new(0), on_aps: AtomicUsize::new(0) });
+        let mut abandoned = false;
         // One job is not worth waking the APs; a job that runs jobs (never done) or a failed
         // start stays on this core.
         if jobs > 1 && !self.broken.load(Ordering::Relaxed) && arena::on_bsp() {
             arena::begin_run();
             // SAFETY: `mp` stays valid while boot services run, which they do while we draw.
-            let started = unsafe { &*self.mp }.startup_all_aps(false, ap_main, &run as *const Run as *mut c_void, None, None);
-            arena::end_run();
+            let started = unsafe { &*self.mp }.startup_all_aps(false, ap_main, &*run as *const Run as *mut c_void, None, Some(RUN_TIMEOUT));
             fence(Ordering::SeqCst);
-            if let Err(e) = started {
-                self.broken.store(true, Ordering::Relaxed);
-                serial_log(&format!("nova-boot: MP services failed ({:?}); drawing on 1 core", e.status()));
-            } else if !self.reported.swap(true, Ordering::Relaxed) {
-                serial_log(&format!("nova-boot: first run on the other cores: {} of {jobs} jobs", run.on_aps.load(Ordering::Acquire)));
+            match started {
+                Ok(()) => {
+                    arena::end_run();
+                    if !self.reported.swap(true, Ordering::Relaxed) {
+                        serial_log(&format!("nova-boot: first run on the other cores: {} of {jobs} jobs", run.on_aps.load(Ordering::Acquire)));
+                    }
+                }
+                Err(e) => {
+                    // A timeout, or a start that failed (then no AP ran, but which is not
+                    // certain): never start the APs again, and leave the run as it is (see
+                    // the module comment).
+                    abandoned = true;
+                    self.broken.store(true, Ordering::Relaxed);
+                    serial_log(&format!("nova-boot: MP services failed ({:?}, {} jobs done on the other cores); drawing on 1 core", e.status(), run.on_aps.load(Ordering::Acquire)));
+                }
             }
         }
         // Whatever the APs did not take.
-        take_jobs(&run);
+        take_jobs(&run, false);
+        if abandoned {
+            core::mem::forget(run);
+        }
     }
 }
 

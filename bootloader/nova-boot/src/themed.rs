@@ -81,7 +81,14 @@ pub fn try_load(own: Handle, name: &str) -> Result<(Theme, Assets, Vec<Problem>)
         Err(fs::ReadError::Failed(_)) => Err(Unread::Missing),
     };
     let (mut assets, problems) = Assets::load_checked(&theme, &read);
-    assets.set_parallel(crate::mp::parallel());
+    let parallel = crate::mp::parallel();
+    assets.set_parallel(parallel);
+    let video = background.as_deref().and_then(|name| assets.video(name));
+    if let (Some(video), Some(limit)) = (video, parallel.job_memory_limit()) {
+        if !video.ap_safe(limit) {
+            serial_log("nova-boot: the video's strips are decoded on 1 core (not baseline JPEG, or too big for a core's memory)");
+        }
+    }
     if !assets.has_font(&theme.menu.font) {
         // Only the message: the notice is cut at the screen width.
         let why = match problems.iter().find(|p| p.path.starts_with("fonts")) {

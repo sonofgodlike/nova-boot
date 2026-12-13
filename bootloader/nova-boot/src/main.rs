@@ -18,6 +18,7 @@ mod gfx;
 mod launch;
 mod pointer;
 mod mp;
+mod panic;
 mod themed;
 
 use alloc::format;
