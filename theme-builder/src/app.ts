@@ -44,10 +44,13 @@ import {
   withDefaults,
   type Box,
   type Glass,
+  type Button,
   type Effect,
   type EffectKind,
+  type Label,
   type Len,
   type Problem,
+  type Rect,
   type TextEl,
   type Theme,
   type ViewEntry,
@@ -69,6 +72,20 @@ import {
   type Clock,
 } from "./motion";
 import { applyPreset, PRESETS } from "./presets";
+import {
+  ACTION_CHOICES,
+  ACTION_LABELS,
+  actionChoice,
+  actionFor,
+  defaultButton,
+  defaultLabel,
+  editList,
+  extraThemePath,
+  themeFolderName,
+  WIDGET_LIMITS,
+  type ActionChoice,
+  type ListEdit,
+} from "./widgets";
 
 /** What the editor shows: the theme, the folder its files are in, and the sample menu. */
 interface Session {
@@ -215,8 +232,8 @@ function confirmReplace(target: string, existing: string[]): Promise<boolean> {
 }
 
 /** Writes the theme with `command` ("save_theme" or "export_theme"), asking before replacing files. */
-async function writeTheme(command: string, s: Session, json: string, target: string): Promise<WriteResult> {
-  const args = { dir: s.dir, themeJson: json, target };
+async function writeTheme(command: string, s: Session, json: string, target: string, create = false): Promise<WriteResult> {
+  const args = { dir: s.dir, themeJson: json, target, ...(create ? { create } : {}) };
   let r = await invoke<WriteResult>(command, { ...args, overwrite: false });
   if (r.kind === "needsConfirm") {
     if (!(await confirmReplace(target, r.existing))) return r;
@@ -261,6 +278,35 @@ async function exportTheme(): Promise<void> {
     say("Not exported: fix the problems listed under the top bar first.");
   } else if (r.kind === "done") {
     say(`Exported to ${target}. On the PC, its files go in \\EFI\\nova-boot\\theme\\ on the EFI system partition.`);
+  } else {
+    say("Not exported.");
+  }
+}
+
+/** Exports into `EFI\nova-boot\themes\<name>\` on a drive the user picks: one more theme the boot screen can switch to. */
+async function exportExtraTheme(): Promise<void> {
+  const s = session;
+  if (!s) return;
+  const name = window.prompt("Name of the extra theme (the boot screen lists it by this name):", s.name);
+  if (name === null) return;
+  const folder = themeFolderName(name);
+  if (!folder) {
+    say("Choose another name: that one cannot be a folder name on the boot drive.");
+    return;
+  }
+  say("Choose the boot drive (or its EFI\\nova-boot folder).");
+  const target = await pick("target");
+  if (!target) {
+    say("");
+    return;
+  }
+  const path = extraThemePath(target, folder);
+  const r = await writeTheme("export_theme", s, themeJson(s.theme), path, true);
+  if (r.kind === "invalid") {
+    showProblems(r.problems);
+    say("Not exported: fix the problems listed under the top bar first.");
+  } else if (r.kind === "done") {
+    say(`Exported to ${path}. A button with the action "Next theme" or "Theme list" switches to it on the boot screen.`);
   } else {
     say("Not exported.");
   }
@@ -356,6 +402,7 @@ export function startApp(): void {
   el("top-font").addEventListener("click", run(addFont));
   el("top-save").addEventListener("click", run(save));
   el("top-export").addEventListener("click", run(exportTheme));
+  el("top-export-extra").addEventListener("click", run(exportExtraTheme));
   document.addEventListener("keydown", (e) => {
     if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "s") {
       e.preventDefault();
@@ -520,6 +567,8 @@ function renderElementList(): void {
     ["title", "Title", s.theme.title !== null],
     ["countdown", "Countdown", s.theme.countdown !== null],
     ["hint", "Hint", s.theme.hint !== null],
+    ["buttons", `Buttons (${s.theme.buttons?.length ?? 0})`, true],
+    ["labels", `Labels (${s.theme.labels?.length ?? 0})`, true],
     ["animation", "Animation", true],
   ];
   const list = el("element-list");
@@ -973,6 +1022,12 @@ function renderProperties(): void {
     case "animation":
       fields.push(...animationFields(s));
       break;
+    case "buttons":
+      fields.push(...buttonFields(s));
+      break;
+    case "labels":
+      fields.push(...labelFields(s));
+      break;
   }
   panel.replaceChildren(node("h2", {}, elementLabel(s.element)), ...fields, ...entryFields(s));
 }
@@ -1001,7 +1056,138 @@ function iconRow(t: Theme, iconClass: string): HTMLElement {
 }
 
 function elementLabel(id: ElementId): string {
-  return { background: "Background", menu: "Menu", icons: "Icons", title: "Title", countdown: "Countdown", hint: "Hint", animation: "Animation" }[id];
+  return { background: "Background", menu: "Menu", icons: "Icons", title: "Title", countdown: "Countdown", hint: "Hint", animation: "Animation", buttons: "Buttons", labels: "Labels" }[id];
+}
+
+type WidgetKind = "buttons" | "labels";
+
+/** Applies `op` to the theme's buttons or labels and shows the result. */
+function editWidgets(s: Session, kind: WidgetKind, op: ListEdit<Button | Label>): void {
+  // `add` holds a button for "buttons" and a label for "labels".
+  if (kind === "buttons") s.theme.buttons = editList(s.theme.buttons, op as ListEdit<Button>, WIDGET_LIMITS.maxButtons);
+  else s.theme.labels = editList(s.theme.labels, op as ListEdit<Label>, WIDGET_LIMITS.maxLabels);
+  renderElementList();
+  renderProperties();
+  changed();
+}
+
+/** Up, Down and Remove for item `i` of `n` buttons or labels. */
+function widgetControls(s: Session, kind: WidgetKind, i: number, n: number): HTMLElement {
+  const what = kind === "buttons" ? "button" : "label";
+  const button = (text: string, disabled: boolean, op: ListEdit<Button | Label>) => {
+    const b = node("button", { type: "button", textContent: text, disabled });
+    b.setAttribute("aria-label", `${text} ${what} ${i + 1}`);
+    b.addEventListener("click", () => editWidgets(s, kind, op));
+    return b;
+  };
+  return node("span", { className: "entry-line" }, button("Up", i === 0, { move: [i, i - 1] }), button("Down", i === n - 1, { move: [i, i + 1] }), button("Remove", false, { remove: i }));
+}
+
+/** The picture of a button or label: its file, Choose… and Remove. */
+function widgetImageRow(s: Session, get: () => { image: string | null }): HTMLElement {
+  const image = get().image;
+  const file = node("span", { className: "secondary file" }, image ?? "none");
+  const choose = actionButton("Choose…", async () => {
+    const added = await addFile(s, "image");
+    if (!added || session !== s) return;
+    get().image = added.file;
+    renderProperties();
+    changed();
+  });
+  const remove = node("button", { type: "button", textContent: "Remove", disabled: image === null });
+  remove.addEventListener("click", () => {
+    get().image = null;
+    renderProperties();
+    changed();
+  });
+  return row("Image", file, choose, remove);
+}
+
+/** Position and size, in percent of the screen plus pixels. */
+function rectFields(get: () => { rect: Rect }): HTMLElement[] {
+  const r = () => get().rect;
+  return [
+    row("X", ...lenInputs(() => r().x, (l) => (r().x = l))),
+    row("Y", ...lenInputs(() => r().y, (l) => (r().y = l))),
+    row("Width", ...lenInputs(() => r().w, (l) => (r().w = l))),
+    row("Height", ...lenInputs(() => r().h, (l) => (r().h = l))),
+  ];
+}
+
+/** A text input where an empty text means none. */
+function optionalText(value: string | null, apply: (v: string | null) => void): HTMLInputElement {
+  const input = textInput(value ?? "", (v) => apply(v === "" ? null : v));
+  input.maxLength = WIDGET_LIMITS.maxChars;
+  return input;
+}
+
+function buttonFields(s: Session): HTMLElement[] {
+  const list = s.theme.buttons ?? [];
+  const fields: HTMLElement[] = [
+    node("p", { className: "secondary note" }, "On the boot screen Tab moves between the menu and the buttons, Enter presses one and Escape goes back to the menu. A picture shows left of the text, scaled to the button's height."),
+  ];
+  list.forEach((b, i) => {
+    const cur = () => s.theme.buttons![i];
+    const action = selectInput(ACTION_CHOICES, actionChoice(b.action), (v) => {
+      const old = cur().action;
+      cur().action = actionFor(v as ActionChoice, old.kind === "boot" ? old.title : (s.entries[0]?.title ?? ""));
+      renderProperties();
+    }, ACTION_CHOICES.map((c) => ACTION_LABELS[c]));
+    fields.push(node("h3", {}, `Button ${i + 1}`), widgetControls(s, "buttons", i, list.length), row("Action", action));
+    if (b.action.kind === "boot") {
+      const title = textInput(b.action.title, (v) => {
+        const a = cur().action;
+        if (a.kind === "boot") a.title = v;
+      });
+      title.maxLength = WIDGET_LIMITS.maxChars;
+      fields.push(row("Entry title", title));
+    }
+    fields.push(
+      row("Text ({time} = clock)", optionalText(b.text, (v) => (cur().text = v))),
+      widgetImageRow(s, cur),
+      ...rectFields(cur),
+      row("Font", fontInput(s.theme, b.font, (v) => (cur().font = v))),
+      row("Text size", textSizeInput(b.size, (v) => (cur().size = v))),
+      row("Text colour", colourInput(b.color, (v) => (cur().color = v))),
+      node("p", { className: "secondary note" }, "Box"),
+      ...boxFields(() => cur().box),
+      node("p", { className: "secondary note" }, "When focused (Tab) or under the mouse"),
+      row("Text colour", colourInput(b.focus_color, (v) => (cur().focus_color = v))),
+      ...boxFields(() => cur().focus_box),
+    );
+  });
+  const add = node("button", { type: "button", textContent: "Add button", disabled: list.length >= WIDGET_LIMITS.maxButtons });
+  add.addEventListener("click", () => editWidgets(s, "buttons", { add: defaultButton(s.theme) }));
+  fields.push(add);
+  return fields;
+}
+
+function labelFields(s: Session): HTMLElement[] {
+  const list = s.theme.labels ?? [];
+  const fields: HTMLElement[] = [node("p", { className: "secondary note" }, "Text and pictures placed anywhere; not clickable. A picture shows left of the text, scaled to the label's height.")];
+  list.forEach((l, i) => {
+    const cur = () => s.theme.labels![i];
+    fields.push(
+      node("h3", {}, `Label ${i + 1}`),
+      widgetControls(s, "labels", i, list.length),
+      row("Text ({time} = clock)", optionalText(l.text, (v) => (cur().text = v))),
+      widgetImageRow(s, cur),
+      ...rectFields(cur),
+      row("Align", selectInput(["left", "center", "right"], l.align, (v) => (cur().align = v as Label["align"]))),
+      row("Font", fontInput(s.theme, l.font, (v) => (cur().font = v))),
+      row("Text size", textSizeInput(l.size, (v) => (cur().size = v))),
+      row("Text colour", colourInput(l.color, (v) => (cur().color = v))),
+      checkInput("Box behind it", l.box !== null, (on) => {
+        cur().box = on ? { color: "#000000", opacity: 50, radius: 8, padding: 6 } : null;
+        renderProperties();
+      }),
+    );
+    if (l.box) fields.push(...boxFields(() => cur().box!));
+  });
+  const add = node("button", { type: "button", textContent: "Add label", disabled: list.length >= WIDGET_LIMITS.maxLabels });
+  add.addEventListener("click", () => editWidgets(s, "labels", { add: defaultLabel(s.theme) }));
+  fields.push(add);
+  return fields;
 }
 
 function textFields(s: Session, id: TextId): HTMLElement[] {

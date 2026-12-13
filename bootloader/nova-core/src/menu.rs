@@ -11,6 +11,11 @@ pub enum Key {
     Home,
     End,
     Enter,
+    /// Tab: the focus moves on (themed screen: menu, then each button).
+    Tab,
+    /// Shift+Tab: the focus moves back.
+    BackTab,
+    Escape,
     Other,
 }
 
@@ -77,7 +82,8 @@ impl Menu {
                     Key::End => self.selected = last,
                     Key::Enter if self.len > 0 => return Outcome::Run(self.selected),
                     Key::Enter => return Outcome::Nothing,
-                    Key::Other => return if had_countdown { Outcome::Redraw } else { Outcome::Nothing },
+                    // Tab, Shift+Tab and Escape belong to the themed screen; here they only stop the countdown.
+                    Key::Tab | Key::BackTab | Key::Escape | Key::Other => return if had_countdown { Outcome::Redraw } else { Outcome::Nothing },
                 }
                 Outcome::Redraw
             }
@@ -267,6 +273,16 @@ mod tests {
         let mut m = Menu::new(3, 0, None);
         m.handle(Event::Key(Key::Down));
         assert_eq!(m.handle(Event::Key(Key::Enter)), Outcome::Run(1));
+    }
+
+    #[test]
+    fn focus_keys_only_stop_the_countdown() {
+        for key in [Key::Tab, Key::BackTab, Key::Escape] {
+            let mut m = Menu::new(3, 1, Some(3));
+            assert_eq!(m.handle(Event::Key(key)), Outcome::Redraw);
+            assert_eq!((m.selected, m.countdown), (1, None));
+            assert_eq!(m.handle(Event::Key(key)), Outcome::Nothing);
+        }
     }
 
     #[test]

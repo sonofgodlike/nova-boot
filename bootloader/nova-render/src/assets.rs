@@ -60,6 +60,14 @@ pub enum Unread {
     TooBig(u64),
 }
 
+/// The images buttons and labels show, with their paths in the theme (`buttons[0].image`), only
+/// as many as the theme may have.
+pub fn widget_images(theme: &Theme) -> impl Iterator<Item = (String, &String)> {
+    let buttons = theme.buttons.iter().take(crate::theme::MAX_BUTTONS).enumerate().filter_map(|(i, b)| Some((format!("buttons[{i}].image"), b.image.as_ref()?)));
+    let labels = theme.labels.iter().take(crate::theme::MAX_LABELS).enumerate().filter_map(|(i, l)| Some((format!("labels[{i}].image"), l.image.as_ref()?)));
+    buttons.chain(labels)
+}
+
 /// `what is too big: N bytes, at most M MB allowed`.
 fn too_big(what: &str, bytes: u64, max: usize) -> String {
     format!("{what} is too big: {bytes} bytes, at most {} MB allowed", max / (1024 * 1024))
@@ -109,9 +117,10 @@ impl Assets {
 
         let images = theme.background.image.iter().map(|name| ("background.image".to_string(), name));
         let icons = theme.icons.iter().map(|(class, name)| (format!("icons.{class}"), name));
+        let widgets = widget_images(theme);
         // Names that failed already have a problem; an image used twice is loaded (and reported) once.
         let mut failed: Vec<&String> = Vec::new();
-        for (path, name) in images.chain(icons) {
+        for (path, name) in images.chain(icons).chain(widgets) {
             if assets.images.contains_key(name.as_str()) || failed.contains(&name) {
                 continue;
             }
@@ -156,7 +165,7 @@ impl Assets {
     /// it is drawn anew every frame.
     pub fn release_background(&mut self, theme: &Theme) {
         if let Some(name) = &theme.background.image {
-            if !theme.icons.values().any(|icon| icon == name) {
+            if !theme.icons.values().any(|icon| icon == name) && !widget_images(theme).any(|(_, img)| img == name) {
                 self.images.remove(name);
             }
         }
@@ -862,6 +871,27 @@ mod tests {
         let (mut a, _) = Assets::load(&shared, &fixture);
         a.release_background(&shared);
         assert!(a.image("rgb4x4.png").is_some(), "still an icon");
+    }
+
+    /// Button and label images load like icons; one that fails is a problem at its own path, and
+    /// releasing the background keeps one that is also the background.
+    #[test]
+    fn button_and_label_images_load() {
+        let mut t = theme("rgb4x4.png", &[]);
+        let mut v: serde_json::Value = serde_json::to_value(&t).unwrap();
+        let rect = serde_json::json!({ "x": {"pct": 0.0, "px": 0}, "y": {"pct": 0.0, "px": 0}, "w": {"pct": 0.0, "px": 10}, "h": {"pct": 0.0, "px": 10} });
+        let b = serde_json::json!({ "color": "#000000", "opacity": 0, "radius": 0, "padding": 0 });
+        v["buttons"] = serde_json::json!([
+            { "rect": rect, "image": "solid4x4.jpg", "font": "Main", "size": 10, "color": "#ffffff", "box": b, "focus_color": "#ffffff", "focus_box": b, "action": { "kind": "restart" } },
+            { "rect": rect, "image": "gone.png", "font": "Main", "size": 10, "color": "#ffffff", "box": b, "focus_color": "#ffffff", "focus_box": b, "action": { "kind": "restart" } }
+        ]);
+        v["labels"] = serde_json::json!([{ "rect": rect, "image": "rgb4x4.png", "font": "Main", "size": 10, "color": "#ffffff", "align": "left" }]);
+        t = parse_theme(&v.to_string()).unwrap();
+        let (mut a, problems) = Assets::load(&t, &fixture);
+        assert_eq!(problems.iter().map(|p| p.path.as_str()).collect::<Vec<_>>(), ["buttons[1].image"]);
+        assert!(a.image("solid4x4.jpg").is_some());
+        a.release_background(&t);
+        assert!(a.image("rgb4x4.png").is_some(), "the label shows it");
     }
 
     #[test]

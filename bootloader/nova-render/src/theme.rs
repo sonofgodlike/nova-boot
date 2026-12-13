@@ -278,9 +278,9 @@ pub struct Theme {
     pub icons: BTreeMap<String, String>,
     #[serde(default)]
     pub animation: Animation,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub buttons: Vec<Button>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub labels: Vec<Label>,
     #[serde(default)]
     pub pointer: Pointer,
@@ -461,7 +461,68 @@ pub fn validate(t: &Theme) -> Vec<Problem> {
         }
         check_file(&mut out, &format!("icons.{class}"), file);
     }
+    check_widgets(&mut out, t);
     out
+}
+
+/// Longest button or label text, and longest title a `boot` button names, in characters.
+pub const MAX_WIDGET_CHARS: usize = 200;
+
+fn check_chars(out: &mut Vec<Problem>, path: &str, text: &str) {
+    let n = text.chars().count();
+    if n > MAX_WIDGET_CHARS {
+        out.push(problem(path, format!("{n} characters, at most {MAX_WIDGET_CHARS} allowed")));
+    }
+}
+
+fn check_rect(out: &mut Vec<Problem>, path: &str, r: &Rect) {
+    check_len(out, &format!("{path}.x"), &r.x);
+    check_len(out, &format!("{path}.y"), &r.y);
+    check_len(out, &format!("{path}.w"), &r.w);
+    check_len(out, &format!("{path}.h"), &r.h);
+}
+
+/// The parts buttons and labels share.
+#[allow(clippy::too_many_arguments)]
+fn check_widget(out: &mut Vec<Problem>, t: &Theme, path: &str, rect: &Rect, image: &Option<String>, text: &Option<String>, font: &str, size: u16) {
+    check_rect(out, &format!("{path}.rect"), rect);
+    if let Some(img) = image {
+        check_file(out, &format!("{path}.image"), img);
+    }
+    if let Some(text) = text {
+        check_chars(out, &format!("{path}.text"), text);
+    }
+    check_font(out, &format!("{path}.font"), t, font);
+    check_size(out, &format!("{path}.size"), size);
+}
+
+fn check_widgets(out: &mut Vec<Problem>, t: &Theme) {
+    if t.buttons.len() > MAX_BUTTONS {
+        out.push(problem("buttons", format!("{} buttons, at most {MAX_BUTTONS} allowed", t.buttons.len())));
+    }
+    if t.labels.len() > MAX_LABELS {
+        out.push(problem("labels", format!("{} labels, at most {MAX_LABELS} allowed", t.labels.len())));
+    }
+    for (i, b) in t.buttons.iter().enumerate().take(MAX_BUTTONS) {
+        let path = format!("buttons[{i}]");
+        check_widget(out, t, &path, &b.rect, &b.image, &b.text, &b.font, b.size);
+        check_box(out, &format!("{path}.box"), &b.r#box);
+        check_box(out, &format!("{path}.focus_box"), &b.focus_box);
+        if let ButtonAction::Boot { title } = &b.action {
+            let at = format!("{path}.action.title");
+            if title.trim().is_empty() {
+                out.push(problem(&at, "names no menu entry: give the title of the entry to start"));
+            }
+            check_chars(out, &at, title);
+        }
+    }
+    for (i, l) in t.labels.iter().enumerate().take(MAX_LABELS) {
+        let path = format!("labels[{i}]");
+        check_widget(out, t, &path, &l.rect, &l.image, &l.text, &l.font, l.size);
+        if let Some(b) = &l.r#box {
+            check_box(out, &format!("{path}.box"), b);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -703,6 +764,91 @@ mod tests {
         let mut v = full();
         v["version"] = 2.into();
         assert_eq!(paths(parse(&v)), ["version"]);
+    }
+
+    /// FULL with one button and one label.
+    fn with_widgets() -> serde_json::Value {
+        let mut v = full();
+        let rect = serde_json::json!({ "x": {"pct": 95.0, "px": -48}, "y": {"pct": 2.0, "px": 0}, "w": {"pct": 0.0, "px": 48}, "h": {"pct": 0.0, "px": 48} });
+        let b = serde_json::json!({ "color": "#ffffff", "opacity": 40, "radius": 8, "padding": 6 });
+        v["buttons"] = serde_json::json!([{
+            "rect": rect, "image": "icons/power.png", "text": "Off", "font": "Main", "size": 18, "color": "#ffffff",
+            "box": b, "focus_color": "#000000", "focus_box": b, "action": { "kind": "poweroff" }
+        }]);
+        v["labels"] = serde_json::json!([{
+            "rect": rect, "image": null, "text": "It is {time}", "font": "Main", "size": 18, "color": "#ffffff", "align": "right"
+        }]);
+        v
+    }
+
+    #[test]
+    fn buttons_and_labels_parse() {
+        let t = parse(&with_widgets()).unwrap();
+        assert_eq!(t.buttons.len(), 1);
+        assert_eq!(t.buttons[0].action, ButtonAction::Poweroff);
+        assert_eq!(t.labels[0].r#box, None);
+        assert_eq!(parse_theme(&serde_json::to_string(&t).unwrap()).unwrap(), t);
+        for (action, want) in [
+            (serde_json::json!({ "kind": "restart" }), ButtonAction::Restart),
+            (serde_json::json!({ "kind": "firmware" }), ButtonAction::Firmware),
+            (serde_json::json!({ "kind": "boot", "title": "Windows" }), ButtonAction::Boot { title: "Windows".into() }),
+            (serde_json::json!({ "kind": "theme", "next": true }), ButtonAction::Theme { next: true }),
+            (serde_json::json!({ "kind": "theme" }), ButtonAction::Theme { next: false }),
+        ] {
+            let mut v = with_widgets();
+            v["buttons"][0]["action"] = action;
+            assert_eq!(parse(&v).unwrap().buttons[0].action, want);
+        }
+        let mut v = with_widgets();
+        v["buttons"][0]["action"] = serde_json::json!({ "kind": "format-disk" });
+        assert_eq!(paths(parse(&v)), ["buttons[0].action.kind"]);
+    }
+
+    #[test]
+    fn widget_limits() {
+        let mut v = with_widgets();
+        let b = v["buttons"][0].clone();
+        let l = v["labels"][0].clone();
+        v["buttons"] = serde_json::Value::Array(alloc::vec![b; MAX_BUTTONS]);
+        v["labels"] = serde_json::Value::Array(alloc::vec![l; MAX_LABELS]);
+        assert!(parse(&v).is_ok());
+        let (b, l) = (v["buttons"][0].clone(), v["labels"][0].clone());
+        v["buttons"].as_array_mut().unwrap().push(b);
+        v["labels"].as_array_mut().unwrap().push(l);
+        assert_eq!(paths(parse(&v)), ["buttons", "labels"]);
+    }
+
+    #[test]
+    fn widget_fields_checked() {
+        let cases: [(&str, fn(&mut serde_json::Value), &str); 16] = [
+            ("bad image", |v| v["buttons"][0]["image"] = "../x.png".into(), "buttons[0].image"),
+            ("device image", |v| v["labels"][0]["image"] = "CON.png".into(), "labels[0].image"),
+            ("font", |v| v["buttons"][0]["font"] = "Nope".into(), "buttons[0].font"),
+            ("label font", |v| v["labels"][0]["font"] = "Nope".into(), "labels[0].font"),
+            ("small", |v| v["buttons"][0]["size"] = 7.into(), "buttons[0].size"),
+            ("big", |v| v["labels"][0]["size"] = 201.into(), "labels[0].size"),
+            ("pct", |v| v["buttons"][0]["rect"]["w"]["pct"] = serde_json::json!(1e50), "buttons[0].rect.w"),
+            ("label pct", |v| v["labels"][0]["rect"]["y"]["pct"] = serde_json::json!(-1e50), "labels[0].rect.y"),
+            ("box", |v| v["buttons"][0]["box"]["opacity"] = 101.into(), "buttons[0].box.opacity"),
+            ("focus box", |v| v["buttons"][0]["focus_box"]["opacity"] = 101.into(), "buttons[0].focus_box.opacity"),
+            ("label box", |v| v["labels"][0]["box"] = serde_json::json!({ "color": "#000000", "opacity": 101, "radius": 0, "padding": 0 }), "labels[0].box.opacity"),
+            ("long text", |v| v["buttons"][0]["text"] = "x".repeat(201).into(), "buttons[0].text"),
+            ("long label", |v| v["labels"][0]["text"] = "é".repeat(201).into(), "labels[0].text"),
+            ("empty title", |v| v["buttons"][0]["action"] = serde_json::json!({ "kind": "boot", "title": "" }), "buttons[0].action.title"),
+            ("long title", |v| v["buttons"][0]["action"] = serde_json::json!({ "kind": "boot", "title": "t".repeat(201) }), "buttons[0].action.title"),
+            ("blank title", |v| v["buttons"][0]["action"] = serde_json::json!({ "kind": "boot", "title": "   " }), "buttons[0].action.title"),
+        ];
+        for (what, edit, path) in cases {
+            let mut v = with_widgets();
+            edit(&mut v);
+            assert_eq!(paths(parse(&v)), [path], "{what}");
+        }
+        // At the limits.
+        let mut v = with_widgets();
+        v["buttons"][0]["text"] = "é".repeat(200).into();
+        v["labels"][0]["text"] = serde_json::Value::Null;
+        v["buttons"][0]["action"] = serde_json::json!({ "kind": "boot", "title": "t".repeat(200) });
+        assert!(parse(&v).is_ok());
     }
 
     #[test]

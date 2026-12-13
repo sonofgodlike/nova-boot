@@ -312,6 +312,11 @@ export function withDefaults(theme: Theme): Theme {
   t.fonts ??= [];
   t.icons ??= {};
   t.animation = filled(t.animation, defaultAnimation());
+  for (const w of [...(t.buttons ?? []), ...(t.labels ?? [])]) {
+    w.image ??= null;
+    w.text ??= null;
+  }
+  for (const l of t.labels ?? []) l.box ??= null;
   return t;
 }
 

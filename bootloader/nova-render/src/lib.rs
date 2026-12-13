@@ -17,3 +17,4 @@ pub mod par;
 pub mod widgets;
 #[cfg(test)]
 mod testjpeg;
+pub mod themes;

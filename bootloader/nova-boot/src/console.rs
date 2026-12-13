@@ -86,19 +86,39 @@ pub fn clear() {
     });
 }
 
-/// Returns the next key pressed, if any, without waiting.
+/// Returns the next key pressed, if any, without waiting. Read through the
+/// console's InputEx when it has one, which tells Shift+Tab from Tab.
 pub fn poll_key() -> Option<Key> {
+    if let Some(mut input) = stdin_handle().and_then(|h| fs::open::<InputEx>(h).ok()) {
+        let data = input.read_key().ok()??;
+        let shift = data.key_state.key_shift_state.is_some_and(|s| s.bits() & SHIFT_BITS != 0);
+        let partial = match data.key {
+            UefiKey::Printable(c) => u16::from(c) == 0,
+            UefiKey::Special(code) => code == ScanCode::NULL,
+        };
+        if !partial {
+            return Some(to_key(data.key, shift));
+        }
+        // A partial keystroke (only a shift state; some firmware keeps
+        // returning it): read the plain way instead, so keys still arrive.
+    }
     let key = system::with_stdin(|input| input.read_key()).ok()??;
-    Some(match key {
+    Some(to_key(key, false))
+}
+
+fn to_key(key: UefiKey, shift: bool) -> Key {
+    match key {
         UefiKey::Special(ScanCode::UP) => Key::Up,
         UefiKey::Special(ScanCode::DOWN) => Key::Down,
         UefiKey::Special(ScanCode::LEFT) => Key::Left,
         UefiKey::Special(ScanCode::RIGHT) => Key::Right,
         UefiKey::Special(ScanCode::HOME) => Key::Home,
         UefiKey::Special(ScanCode::END) => Key::End,
+        UefiKey::Special(ScanCode::ESCAPE) => Key::Escape,
         UefiKey::Printable(c) if u16::from(c) == u16::from(b'\r') => Key::Enter,
+        UefiKey::Printable(c) if u16::from(c) == u16::from(b'\t') => if shift { Key::BackTab } else { Key::Tab },
         _ => Key::Other,
-    })
+    }
 }
 
 /// The console input handle from the system table (on EDK2 and AMI the

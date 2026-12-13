@@ -126,7 +126,50 @@
     "duration_ms": 420,
     "easing": "ease-in-cubic"
    }
-  }
+  },
+  "buttons": [
+   {
+    "rect": {
+     "x": {
+      "pct": 100,
+      "px": -156
+     },
+     "y": {
+      "pct": 0,
+      "px": 20
+     },
+     "w": {
+      "pct": 0,
+      "px": 136
+     },
+     "h": {
+      "pct": 0,
+      "px": 40
+     }
+    },
+    "image": null,
+    "text": "Power off",
+    "size": 16,
+    "color": "#ffffff",
+    "box": {
+     "color": "#ffffff",
+     "opacity": 18,
+     "radius": 20,
+     "padding": 8
+    },
+    "focus_color": "#000000",
+    "focus_box": {
+     "color": "#ffffff",
+     "opacity": 90,
+     "radius": 20,
+     "padding": 8
+    },
+    "action": {
+     "kind": "poweroff"
+    },
+    "font": "DejaVu Sans"
+   }
+  ]
  },
  {
   "version": 1,

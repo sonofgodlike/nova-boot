@@ -2,6 +2,7 @@
 // bootloader/nova-render/src/motion.rs, theme.rs (`check_animation`) and anim.rs (`Animator`).
 // No DOM and no Tauri here, so all of it is unit-tested.
 
+import { widgetsUseClock } from "./widgets";
 import { EASINGS, MOTION_LIMITS, type Problem, type Theme } from "./model";
 
 /** Bezier control points in thousandths `[x1, y1, x2, y2]`. */
@@ -93,7 +94,7 @@ export function motionProblems(theme: Theme): Problem[] {
 
 /** True when a title, countdown or hint shows the clock. */
 export function usesClock(theme: Theme): boolean {
-  return [theme.title, theme.countdown, theme.hint].some((el) => el !== null && el.text.includes("{time}"));
+  return [theme.title, theme.countdown, theme.hint].some((el) => el !== null && el.text.includes("{time}")) || widgetsUseClock(theme);
 }
 
 // ---------------------------------------------------------------------------------------------
