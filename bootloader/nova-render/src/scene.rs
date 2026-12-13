@@ -1425,6 +1425,63 @@ mod tests {
         println!("heavy panel: {fresh:.2} ms with its corners worked out, {kept:.2} ms with the mask");
     }
 
+    /// The Glass preset's panel, highlight and four glass buttons over a changing background.
+    fn glass_bench_theme(glass: bool) -> Theme {
+        theme_with(|v| {
+            v["background"]["image"] = serde_json::Value::Null;
+            v["background"]["effect"] = serde_json::json!({ "kind": "gradient", "speed": 100, "density": 60 });
+            v["menu"]["rect"] = serde_json::json!({ "x": {"pct": 28.0, "px": 0}, "y": {"pct": 30.0, "px": 0}, "w": {"pct": 44.0, "px": 0}, "h": {"pct": 46.0, "px": 0} });
+            v["menu"]["highlight_style"] = "pill".into();
+            v["menu"]["highlight"]["padding"] = 14.into();
+            v["menu"]["panel"]["radius"] = 30.into();
+            v["menu"]["item_height"] = 54.into();
+            v["menu"]["size"] = 24.into();
+            v["animation"] = serde_json::json!({ "highlight": { "duration_ms": 320, "easing": "ease-out-quint" } });
+            let rect = |x: f64| serde_json::json!({ "x": {"pct": x, "px": 0}, "y": {"pct": 4.0, "px": 0}, "w": {"pct": 0.0, "px": 160}, "h": {"pct": 0.0, "px": 64} });
+            let mut b = serde_json::json!({ "color": "#ffffff", "opacity": 12, "radius": 20, "padding": 6 });
+            if glass {
+                v["menu"]["panel"]["glass"] = serde_json::json!({ "blur": 28, "tint": "#dbe6ff", "tint_opacity": 14, "shine": 35, "border": "#ffffff", "border_opacity": 38 });
+                v["menu"]["highlight"]["glass"] = serde_json::json!({ "blur": 6, "tint": "#ffffff", "tint_opacity": 10, "shine": 45, "border": "#ffffff", "border_opacity": 50 });
+                b["glass"] = serde_json::json!({ "blur": 10, "tint": "#ffffff", "tint_opacity": 10, "shine": 40, "border": "#ffffff", "border_opacity": 40 });
+            }
+            let button = |x: f64| serde_json::json!({
+                "rect": rect(x), "image": null, "text": "Power", "font": "DejaVu Sans", "size": 18, "color": "#ffffff",
+                "box": b, "focus_color": "#ffffff", "focus_box": b, "action": { "kind": "poweroff" } });
+            v["buttons"] = serde_json::json!([button(5.0), button(25.0), button(45.0), button(65.0)]);
+        })
+    }
+
+    /// Glass over a moving background at 1080p and 4K, one core:
+    /// `cargo test --release -p nova-render glass_timings -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn glass_timings() {
+        let (_, a) = basic();
+        let e = app_entries();
+        for (w, h) in [(1920u32, 1080u32), (3840, 2160)] {
+            let mut per = [0.0f64; 2];
+            for (k, glass) in [false, true].into_iter().enumerate() {
+                let t = glass_bench_theme(glass);
+                let (_, problems) = Assets::load(&t, &read);
+                assert_eq!(problems, []);
+                let frame = Frame::new(&t, &a, w, h);
+                let mut out = Canvas::new(0, 0, Rgb(0, 0, 0));
+                let frames = 20;
+                let mut run = |n: u32| {
+                    let start = std::time::Instant::now();
+                    for i in 0..n {
+                        let p = Pose { time_ms: 10_000 + i * 33, from: 1, since_select_ms: 100 + (i % 10) * 20, exit_ms: None };
+                        frame.render(&t, &a, &MenuView { entries: &e, selected: 2, countdown: Some(5), pose: Some(&p), clock: Some((7, 5)), focus: Default::default(), hover: None, pointer: None }, &mut out);
+                    }
+                    start.elapsed().as_secs_f64() * 1000.0 / n as f64
+                };
+                run(3);
+                per[k] = run(frames);
+            }
+            println!("glass {w}x{h}: {:.2} ms per frame with glass, {:.2} ms without, glass costs {:.2} ms", per[1], per[0], per[1] - per[0]);
+        }
+    }
+
     /// Up and Down move a whole row of the grid as drawn: fewer columns in a narrow menu.
     #[test]
     fn menu_columns_as_laid_out() {
