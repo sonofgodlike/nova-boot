@@ -373,6 +373,49 @@ mod tests {
     }
 
     #[test]
+    fn nothing_outside_the_rounded_rect_or_clip_changes() {
+        // Odd sizes and offsets, so the half resolution planes do not line up with the rect.
+        let cases = [
+            (PxRect { x: 21, y: 13, w: 97, h: 61 }, 20u16, None),
+            (PxRect { x: 5, y: 7, w: 51, h: 33 }, 40, None),
+            (PxRect { x: 21, y: 13, w: 97, h: 61 }, 20, Some(PxRect { x: 31, y: 20, w: 45, h: 31 })),
+        ];
+        for (r, radius, clip) in cases {
+            let mut c = stripes(160, 100);
+            c.set_clip(clip);
+            let before = c.pixels.clone();
+            draw_glass(&mut c, r, radius, &fill(30), &glass(40, 20, 80, 70), 255);
+            let area = clip.map_or(r, |k| r.intersect(k));
+            let shape = Shape::new(r.w, r.h, radius);
+            for y in 0..100i32 {
+                for x in 0..160i32 {
+                    let i = (y * 160 + x) as usize;
+                    let in_area = x >= area.x && x < area.x + area.w && y >= area.y && y < area.y + area.h;
+                    if !in_area || shape.cov(x - r.x, y - r.y) == 0 {
+                        assert_eq!(c.pixels[i], before[i], "({x},{y}) in {r:?} clip {clip:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn upscale_is_smooth() {
+        // A horizontal ramp stays a ramp: neighbouring pixels differ by at most a few levels.
+        let mut c = Canvas::new(160, 100, Rgb(0, 0, 0));
+        for y in 0..100 {
+            for x in 0..160u32 {
+                c.pixels[y * 160 + x as usize] = (x * 255 / 159) * 0x0001_0101;
+            }
+        }
+        draw_glass(&mut c, R, 0, &fill(0), &glass(10, 0, 0, 0), 255);
+        for x in (R.x + 12)..(R.x + R.w - 12) {
+            let (a, b) = (c.get(x as u32, 40).0 as i32, c.get(x as u32 + 1, 40).0 as i32);
+            assert!((b - a).abs() <= 3, "step at {x}: {a} -> {b}");
+        }
+    }
+
+    #[test]
     fn blur_follows_the_fade() {
         let mut c = stripes(160, 100);
         let before = c.pixels.clone();
