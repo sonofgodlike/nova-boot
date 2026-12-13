@@ -136,6 +136,9 @@ fn main() -> Status {
                         switch_theme(s, volume, &name, menu.selected);
                         menu.set_columns(s.columns());
                     }
+                    // Loading took a while: start the next frame at the time it is now.
+                    next_second = clock.now_ms() + 1000;
+                    continue;
                 }
             }
         }
