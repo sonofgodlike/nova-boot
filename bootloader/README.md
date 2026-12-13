@@ -64,6 +64,20 @@ If the theme cannot be used, you get the plain text menu with a line `Theme not 
 A missing icon or background does not stop the theme. While a theme is shown, problems are
 only written to the serial port, not the screen.
 
+### More themes, buttons and labels
+
+More themes go in `\EFI\nova-boot\themes\<name>\theme.json` (at most 32 are listed; a name is at
+most 64 characters). A theme's buttons (`"buttons"`, at most 16) can power off, restart, open
+the firmware settings, start a menu entry by title, switch to the next theme or open the theme
+list; labels (`"labels"`, at most 16) show text (with `{time}`) and/or a picture anywhere. On
+the boot screen Tab and Shift+Tab move between the menu and the buttons, Enter presses one,
+Escape goes back to the menu; in the theme list Up/Down choose and Enter switches, Escape closes.
+
+The chosen theme's name is kept in the UEFI variable `NovaTheme` (vendor GUID
+`6e6f7661-626f-6f74-8e3a-5c1d7a4b2f90`, non-volatile, UTF-8; absent means `theme\`) and used at
+the next start. A chosen theme that is missing or broken falls back to `theme\` (with a notice at
+the bottom of the screen), then to the text menu.
+
 ## Animations and live backgrounds in theme.json
 
 Every setting is optional; leaving it out keeps the default, and the defaults are "off", so a
