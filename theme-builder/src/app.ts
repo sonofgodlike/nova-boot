@@ -43,6 +43,7 @@ import {
   PREVIEW_SIZES,
   withDefaults,
   type Box,
+  type Glass,
   type Effect,
   type EffectKind,
   type Len,
@@ -836,13 +837,48 @@ function textSizeInput(value: number, apply: (v: number) => void): HTMLInputElem
   return intInput(value, LIMITS.minText, LIMITS.maxText, apply);
 }
 
-function boxFields(get: () => Box): HTMLElement[] {
-  return [
+/** The glass a box had before it was switched off, to bring back when it is switched on again. */
+const lastGlass = new WeakMap<Box, Glass>();
+
+const FROSTED: Glass = { blur: 24, tint: "#ffffff", tint_opacity: 12, shine: 40, border: "#ffffff", border_opacity: 30 };
+
+function boxFields(get: () => Box, glass = true): HTMLElement[] {
+  const fields = [
     row("Colour", colourInput(get().color, (v) => (get().color = v))),
     row("Opacity %", intInput(get().opacity, 0, 100, (v) => (get().opacity = v))),
     row("Corner radius", intInput(get().radius, 0, U16_MAX, (v) => (get().radius = v))),
     row("Padding", intInput(get().padding, 0, U16_MAX, (v) => (get().padding = v))),
   ];
+  if (glass) fields.push(...glassFields(get));
+  return fields;
+}
+
+/** The frosted glass switch and its settings (blur, tint, shine, border). */
+function glassFields(get: () => Box): HTMLElement[] {
+  const box = get();
+  const fields = [
+    checkInput("Frosted glass", !!box.glass, (on) => {
+      if (on) {
+        box.glass = lastGlass.get(box) ?? { ...FROSTED };
+      } else {
+        if (box.glass) lastGlass.set(box, box.glass);
+        box.glass = null;
+      }
+      renderProperties();
+    }),
+  ];
+  const g = box.glass;
+  if (g) {
+    fields.push(
+      row("Blur", intInput(g.blur, 0, 64, (v) => (g.blur = v))),
+      row("Tint", colourInput(g.tint, (v) => (g.tint = v))),
+      row("Tint opacity %", intInput(g.tint_opacity, 0, 100, (v) => (g.tint_opacity = v))),
+      row("Shine %", intInput(g.shine, 0, 100, (v) => (g.shine = v))),
+      row("Border", colourInput(g.border, (v) => (g.border = v))),
+      row("Border opacity %", intInput(g.border_opacity, 0, 100, (v) => (g.border_opacity = v))),
+    );
+  }
+  return fields;
 }
 
 function renderProperties(): void {
@@ -884,7 +920,12 @@ function renderProperties(): void {
         row("Text colour", colourInput(m.color, (v) => (m.color = v))),
         row("Selected text", colourInput(m.selected_color, (v) => (m.selected_color = v))),
         node("h3", {}, "Highlight"),
-        row("Style", selectInput(["fill", "outline", "underline", "bar"], m.highlight_style, (v) => (m.highlight_style = v as typeof m.highlight_style), ["Fill", "Outline (2 px)", "Underline (3 px)", "Bar at the left (4 px)"])),
+        row("Style", selectInput(
+          ["fill", "outline", "underline", "bar", "glow", "pill", "pop", "shine", "bounce"],
+          m.highlight_style,
+          (v) => (m.highlight_style = v as typeof m.highlight_style),
+          ["Fill", "Outline (2 px)", "Underline (3 px)", "Bar at the left (4 px)", "Glow (soft halo)", "Pill (stretches as it slides)", "Pop (grows briefly)", "Shine (light sweep)", "Bounce (overshoots)"],
+        )),
         ...boxFields(() => m.highlight),
         node("h3", {}, "Panel"),
         checkInput("Panel behind the menu", m.panel !== null, (on) => {
