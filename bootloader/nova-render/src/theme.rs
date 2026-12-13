@@ -379,6 +379,14 @@ fn check_len(out: &mut Vec<Problem>, path: &str, l: &Len) {
 
 fn check_box(out: &mut Vec<Problem>, path: &str, b: &Box_) {
     check_percent(out, &format!("{path}.opacity"), b.opacity);
+    if let Some(g) = &b.glass {
+        if g.blur > MAX_BLUR {
+            out.push(problem(&format!("{path}.glass.blur"), format!("{} is out of range, expected 0-{MAX_BLUR}", g.blur)));
+        }
+        check_percent(out, &format!("{path}.glass.tint_opacity"), g.tint_opacity);
+        check_percent(out, &format!("{path}.glass.shine"), g.shine);
+        check_percent(out, &format!("{path}.glass.border_opacity"), g.border_opacity);
+    }
 }
 
 fn check_text(out: &mut Vec<Problem>, path: &str, t: &Theme, el: &Option<TextEl>) {
@@ -549,6 +557,26 @@ mod tests {
         v["menu"]["panel"]["opacity"] = 0.into();
         v["background"]["dim"] = 101.into();
         assert_eq!(paths(parse(&v)), ["background.dim"]);
+    }
+
+    #[test]
+    fn glass_ranges() {
+        let glass = |v: &mut serde_json::Value, key: &str, n: u32| {
+            v["menu"]["panel"]["glass"] = serde_json::json!({ "blur": 8, "tint": "#ffffff", "tint_opacity": 10, "shine": 20, "border": "#ffffff", "border_opacity": 30 });
+            v["menu"]["panel"]["glass"][key] = n.into();
+        };
+        let mut v = full();
+        glass(&mut v, "blur", 64);
+        assert!(parse(&v).is_ok());
+        glass(&mut v, "blur", 65);
+        assert_eq!(paths(parse(&v)), ["menu.panel.glass.blur"]);
+        for key in ["tint_opacity", "shine", "border_opacity"] {
+            glass(&mut v, key, 101);
+            assert_eq!(paths(parse(&v)), [format!("menu.panel.glass.{key}")]);
+        }
+        let mut v = full();
+        v["menu"]["highlight"]["glass"] = serde_json::json!({ "blur": 200, "tint": "#000000", "border": "#ffffff" });
+        assert_eq!(paths(parse(&v)), ["menu.highlight.glass.blur"]);
     }
 
     #[test]

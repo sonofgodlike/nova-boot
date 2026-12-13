@@ -1,10 +1,11 @@
 //! Draws a whole boot screen: background, menu, title, countdown and hint.
 
-use crate::anim::{alpha, lerp, Pose, ONE};
+use crate::anim::{alpha, ease, lerp, Pose, ONE};
 use crate::assets::{draw_image_alpha, scale_into, Assets, Image};
 use crate::canvas::{opacity_to_alpha, Canvas, PxRect, RoundMask};
+use crate::glass::{draw_glass, draw_sweep};
 use crate::layout::{place, rect_px, resolve};
-use crate::motion::{Animation, EntranceStyle, ExitStyle, HighlightStyle};
+use crate::motion::{Animation, Easing, EntranceStyle, ExitStyle, HighlightStyle};
 use crate::text::{draw_text_alpha, fit_text, measure};
 use crate::theme::{Align, Box_, MenuLayout, Rgb, TextEl, Theme};
 use alloc::format;
@@ -116,7 +117,7 @@ impl Frame {
     /// Draws the whole screen into `out`, which is resized to the frame's size.
     pub fn render(&self, theme: &Theme, assets: &Assets, view: &MenuView, out: &mut Canvas) {
         let (w, h) = (self.background.width, self.background.height);
-        let motion = Motion { anim: &theme.animation, pose: view.pose };
+        let motion = Motion { anim: &theme.animation, pose: view.pose, style: theme.menu.highlight_style };
         let bg = &theme.background;
         let time = view.pose.map_or(0, |p| p.time_ms);
         let moving = bg.image.as_deref().filter(|name| assets.moves(name));
@@ -186,7 +187,18 @@ pub fn menu_columns(theme: &Theme, w: u32, h: u32, count: usize) -> usize {
 struct Motion<'a> {
     anim: &'a Animation,
     pose: Option<&'a Pose>,
+    /// How the selection is marked, which some animations belong to.
+    style: HighlightStyle,
 }
+
+/// How much the Pop style grows the selected item at most, per mille.
+const POP_PERMILLE: i32 = 80;
+/// How long the Shine style's sweep takes, in theme milliseconds.
+const SWEEP_MS: u32 = 650;
+/// The Bounce style's glide time when the theme sets none.
+const BOUNCE_MS: u32 = 420;
+/// A glide that overshoots its target and springs back.
+const OUT_BACK: Easing = Easing([340, 1560, 640, 1000]);
 
 impl Motion<'_> {
     /// Entrance progress of visible slot `slot`.
@@ -221,11 +233,45 @@ impl Motion<'_> {
     fn icon_scale(&self, i: usize, selected: usize) -> i32 {
         let full = self.anim.selected.icon_scale as i32;
         let p = self.pose.map_or(ONE, |p| p.select(self.anim));
+        let grown = |s: i32| s + s * self.pop() / 1000;
         match self.pose {
-            _ if i == selected => lerp(100, full, p),
+            _ if i == selected => grown(lerp(100, full, p)),
             Some(pose) if pose.from == i => lerp(full, 100, p),
             _ => 100,
         }
+    }
+
+    /// Per mille the selected item's highlight and icon are grown by the Pop style: up to
+    /// [`POP_PERMILLE`] half way through the selection animation, 0 before and after.
+    fn pop(&self) -> i32 {
+        let Some(p) = self.pose.filter(|_| self.anim_style_is(HighlightStyle::Pop)) else { return 0 };
+        let dur = self.anim.selected.duration_ms as u32;
+        if dur == 0 || p.since_select_ms >= dur {
+            return 0;
+        }
+        let f = (p.since_select_ms as i64 * ONE as i64 / dur as i64) as i32;
+        (POP_PERMILLE as i64 * (4 * f as i64 * (ONE - f) as i64 / ONE as i64) / ONE as i64) as i32
+    }
+
+    /// Progress (Q12) of the Shine style's sweep over the selected item, while it crosses.
+    fn sweep(&self) -> Option<i32> {
+        let p = self.pose.filter(|_| self.anim_style_is(HighlightStyle::Shine))?;
+        (p.since_select_ms < SWEEP_MS).then(|| (p.since_select_ms as i64 * ONE as i64 / SWEEP_MS as i64) as i32)
+    }
+
+    /// The previously selected item and the Bounce style's glide progress (Q12, overshooting),
+    /// while it plays. Takes the theme's glide time, or [`BOUNCE_MS`] when that is 0.
+    fn bounce(&self, selected: usize) -> Option<(usize, i32)> {
+        let p = self.pose.filter(|_| self.anim_style_is(HighlightStyle::Bounce))?;
+        let dur = match self.anim.highlight.duration_ms {
+            0 => BOUNCE_MS,
+            d => d as u32,
+        };
+        (p.from != selected && p.since_select_ms < dur).then(|| (p.from, ease(&OUT_BACK, p.since_select_ms, dur)))
+    }
+
+    fn anim_style_is(&self, style: HighlightStyle) -> bool {
+        self.style == style
     }
 
     fn breathe(&self) -> i32 {
@@ -255,13 +301,70 @@ fn lerp_rect(a: PxRect, b: PxRect, p: i32) -> PxRect {
     PxRect { x: lerp(a.x, b.x, p), y: lerp(a.y, b.y, p), w: lerp(a.w, b.w, p), h: lerp(a.h, b.h, p) }
 }
 
-/// The selection mark over item rect `r` in `style`, with `a` 0-255.
-fn draw_highlight(out: &mut Canvas, style: HighlightStyle, r: PxRect, hl: &Box_, a: u8) {
+/// A pill: as round as the rect allows.
+fn pill_radius(r: PxRect) -> u16 {
+    (r.w.min(r.h).max(0) / 2) as u16
+}
+
+/// The Pill style's rect while gliding from `from` to `to` at progress `g`: the edge that leads
+/// runs ahead of the one that trails, so the pill stretches along the way and is `to` at the end.
+fn stretch_rect(from: PxRect, to: PxRect, g: i32) -> PxRect {
+    if g <= 0 || g >= ONE {
+        return lerp_rect(from, to, g);
+    }
+    let one = ONE as i64;
+    let lead = (g as i64 * (2 * one - g as i64) / one) as i32;
+    let trail = (g as i64 * g as i64 / one) as i32;
+    let edge = |a: i32, b: i32, leads: bool| lerp(a, b, if leads { lead } else { trail });
+    let (fr, tr) = (from.x as i64 + from.w as i64, to.x as i64 + to.w as i64);
+    let (fb, tb) = (from.y as i64 + from.h as i64, to.y as i64 + to.h as i64);
+    let x0 = edge(from.x, to.x, to.x < from.x);
+    let y0 = edge(from.y, to.y, to.y < from.y);
+    let x1 = edge(to_i32(fr), to_i32(tr), tr > fr);
+    let y1 = edge(to_i32(fb), to_i32(tb), tb > fb);
+    PxRect { x: x0, y: y0, w: x1.saturating_sub(x0).max(0), h: y1.saturating_sub(y0).max(0) }
+}
+
+/// `r` grown about its centre by `permille` per mille.
+fn grow_rect(r: PxRect, permille: i32) -> PxRect {
+    if permille == 0 {
+        return r;
+    }
+    let (w, h) = (r.w as i64 * (1000 + permille as i64) / 1000, r.h as i64 * (1000 + permille as i64) / 1000);
+    rect(r.x as i64 - (w - r.w as i64) / 2, r.y as i64 - (h - r.h as i64) / 2, w, h)
+}
+
+/// The Glow style's halo: layers of the same rounded rect, each a little larger and fainter at
+/// the edge, together a soft falloff.
+fn draw_halo(out: &mut Canvas, r: PxRect, radius: u16, colour: Rgb, a: u8) {
+    const REACH: i64 = 10;
+    let layer = (a as u32 * 28 / 255) as u8;
+    if layer == 0 {
+        return;
+    }
+    for k in (1..=REACH).rev() {
+        out.fill_round_rect_alpha(rect(r.x as i64 - k, r.y as i64 - k, r.w as i64 + 2 * k, r.h as i64 + 2 * k), radius.saturating_add(k as u16), colour, layer);
+    }
+}
+
+/// The selection mark over item rect `r` in `style`. `a` 0-255 is its opacity as set; `fade` its
+/// fade on top of that (what a glass fill is faded by, since it has its own opacity); `sweep` the
+/// Shine style's light band, as progress across the item.
+fn draw_highlight(out: &mut Canvas, style: HighlightStyle, r: PxRect, hl: &Box_, a: u8, fade: u8, sweep: Option<i32>) {
     let edge = |x: i64, y: i64, w: i64, h: i64| rect(x, y, w.min(r.w as i64), h.min(r.h as i64));
+    let radius = if style == HighlightStyle::Pill { pill_radius(r) } else { hl.radius };
     match style {
-        // Glow, Pill, Pop, Shine and Bounce draw as Fill until they are built.
         HighlightStyle::Fill | HighlightStyle::Glow | HighlightStyle::Pill | HighlightStyle::Pop | HighlightStyle::Shine | HighlightStyle::Bounce => {
-            out.fill_round_rect_alpha(r, hl.radius, hl.color, a)
+            if style == HighlightStyle::Glow {
+                draw_halo(out, r, radius, hl.color, a);
+            }
+            match &hl.glass {
+                Some(g) => draw_glass(out, r, radius, hl, g, fade),
+                None => out.fill_round_rect_alpha(r, radius, hl.color, a),
+            }
+            if let Some(p) = sweep {
+                draw_sweep(out, r, radius, p, fade);
+            }
         }
         HighlightStyle::Outline => out.stroke_round_rect(r, hl.radius, 2, hl.color, a),
         HighlightStyle::Underline => {
@@ -276,6 +379,11 @@ fn draw_highlight(out: &mut Canvas, style: HighlightStyle, r: PxRect, hl: &Box_,
 /// panel's corners as [`Frame::new`] worked them out.
 fn draw_panel(out: &mut Canvas, menu: PxRect, p: &Box_, a: u8, mask: Option<&RoundMask>) {
     out.set_clip(Some(menu));
+    if let Some(g) = &p.glass {
+        draw_glass(out, menu, p.radius, p, g, a);
+        out.set_clip(None);
+        return;
+    }
     let alpha = fade(opacity_to_alpha(p.opacity), a);
     match mask {
         Some(m) => out.fill_mask(m, p.color, alpha),
@@ -311,11 +419,14 @@ fn draw_menu<'a>(out: &mut Canvas, theme: &Theme, assets: &'a Assets, view: &Men
     // place scrolls so the selected item is always among the shown ones.
     let e = motion.entrance(selected - first);
     let mut hl = placed.rect(selected);
-    if let Some((from, g)) = motion.glide(selected) {
-        hl = lerp_rect(placed.rect(from.min(count - 1)), hl, g);
+    let glide = if m.highlight_style == HighlightStyle::Bounce { motion.bounce(selected) } else { motion.glide(selected) };
+    if let Some((from, g)) = glide {
+        let from = placed.rect(from.min(count - 1));
+        hl = if m.highlight_style == HighlightStyle::Pill { stretch_rect(from, hl, g) } else { lerp_rect(from, hl, g) };
     }
+    let f = fade(alpha(e), alpha(motion.breathe()));
     let a = fade(fade(opacity_to_alpha(m.highlight.opacity), alpha(e)), alpha(motion.breathe()));
-    draw_highlight(out, m.highlight_style, shift(hl, motion.offset(e)), &m.highlight, a);
+    draw_highlight(out, m.highlight_style, grow_rect(shift(hl, motion.offset(e)), motion.pop()), &m.highlight, a, f, motion.sweep());
 
     let icon_size = if m.show_icons { m.icon_size as i64 } else { 0 };
     let (_, text_h) = measure(assets, &m.font, m.size, "");
@@ -1032,6 +1143,130 @@ mod tests {
         assert!((0..3).all(|d| c.get(right - 8, bottom - d) == lit) && c.get(right - 8, bottom - 3) != lit && c.get(x, y) != lit);
         let (c, _) = styled("bar");
         assert!((0..4).all(|d| c.get(x + d, mid_y) == lit) && c.get(x + 4, mid_y) != lit && c.get(right, mid_y) != lit);
+    }
+
+    /// The basic theme without a background image, with `style` marking the selection and slow
+    /// 200 ms glide and selection animations.
+    fn styled_theme(style: &str) -> Theme {
+        animated(serde_json::json!({ "highlight": { "duration_ms": 200, "easing": "linear" }, "selected": { "icon_scale": 100, "duration_ms": 200, "easing": "linear" } }), |v| {
+            v["menu"]["highlight_style"] = style.into();
+            v["menu"]["highlight"] = serde_json::json!({ "color": "#ff0000", "opacity": 100, "radius": 4, "padding": 4 });
+        })
+    }
+
+    #[test]
+    fn new_styles_differ_from_fill_while_animating_and_settle() {
+        let (_, a) = basic();
+        let e = app_entries();
+        let fill = styled_theme("fill");
+        let at = |t: &Theme, since: u32| draw_at(t, &a, 320, 180, &e, 1, pose(5000, 0, since, None), None);
+        let settled = draw_at(&fill, &a, 320, 180, &e, 1, None, None);
+        assert!(at(&fill, 100).pixels != settled.pixels, "fill glides");
+        for style in ["glow", "pill", "pop", "shine", "bounce"] {
+            let t = styled_theme(style);
+            for since in [60u32, 100, 140] {
+                assert!(at(&t, since).pixels != at(&fill, since).pixels, "{style} at {since} ms");
+            }
+            // After the animations the screen is the still one, the same at any later time.
+            let end = draw_at(&t, &a, 320, 180, &e, 1, pose(5000, 0, 100_000, None), None);
+            let still = draw_at(&t, &a, 320, 180, &e, 1, None, None);
+            assert!(end.pixels == still.pixels, "{style} settled equals the still screen");
+            assert!(end.pixels == draw_at(&t, &a, 320, 180, &e, 1, pose(9000, 0, 200_000, None), None).pixels, "{style} stable");
+        }
+    }
+
+    #[test]
+    fn pill_is_round_and_stretches_between_items() {
+        let (_, a) = basic();
+        let e = app_entries();
+        let t = styled_theme("pill");
+        let r = items(&t, 320, 180, 4, 1);
+        let mid = draw_at(&t, &a, 320, 180, &e, 1, pose(5000, 0, 100, None), None);
+        // Half way the pill covers both the end of item 0 and the start of item 1 (stretched).
+        let x = (r[0].x + r[0].w / 2) as u32;
+        let lit = |y: i32| mid.get(x, y as u32).0 > 0xc0;
+        assert!(lit(r[0].y + r[0].h - 3) && lit(r[1].y + 3), "stretched over the gap");
+        // Settled, its corners are round: the item's corner pixel is not lit, its middle is.
+        let end = draw_at(&t, &a, 320, 180, &e, 1, None, None);
+        assert!(end.get(r[1].x as u32, r[1].y as u32).0 < 0xc0 && end.get((r[1].x + 20) as u32, (r[1].y + r[1].h / 2) as u32).0 > 0xc0);
+    }
+
+    #[test]
+    fn bounce_overshoots_the_target() {
+        let (_, a) = basic();
+        let e = app_entries();
+        let t = styled_theme("bounce");
+        let r = items(&t, 320, 180, 4, 1);
+        let x = (r[1].x + r[1].w / 2) as u32;
+        let lit = |c: &Canvas, y: i32| c.get(x, y as u32).0 > 0xc0;
+        // Out-back runs past the end: somewhere in the glide the highlight reaches below item 1.
+        let past = (10..200).step_by(10).any(|since| {
+            let c = draw_at(&t, &a, 320, 180, &e, 1, pose(5000, 0, since, None), None);
+            lit(&c, r[1].y + r[1].h + 1)
+        });
+        assert!(past, "overshoots");
+    }
+
+    #[test]
+    fn pop_grows_the_selected_highlight_then_settles() {
+        let (_, a) = basic();
+        let e = app_entries();
+        let t = styled_theme("pop");
+        let r = items(&t, 320, 180, 4, 0);
+        let c = draw_at(&t, &a, 320, 180, &e, 0, pose(5000, 0, 100, None), None);
+        let still = draw_at(&t, &a, 320, 180, &e, 0, None, None);
+        let d = diff(&c, &still);
+        assert!(!d.is_empty() && d.iter().any(|&(x, y)| !inside(r[0], x, y)), "grown past the item");
+        assert!(draw_at(&t, &a, 320, 180, &e, 0, pose(5000, 0, 200, None), None).pixels == still.pixels);
+    }
+
+    #[test]
+    fn shine_sweeps_once() {
+        let (_, a) = basic();
+        let e = app_entries();
+        let t = styled_theme("shine");
+        let still = draw_at(&t, &a, 320, 180, &e, 0, None, None);
+        let mut seen = 0;
+        for since in (0..SWEEP_MS).step_by(65) {
+            seen += (draw_at(&t, &a, 320, 180, &e, 0, pose(5000, 0, since, None), None).pixels != still.pixels) as u32;
+        }
+        assert!(seen >= 7, "light on most steps, {seen}");
+        assert!(draw_at(&t, &a, 320, 180, &e, 0, pose(5000, 0, SWEEP_MS, None), None).pixels == still.pixels);
+    }
+
+    #[test]
+    fn glass_panel_blurs_only_the_menu_and_is_baked() {
+        let (plain, a) = basic();
+        let e = app_entries();
+        let glassy = theme_with(|v| {
+            v["menu"]["panel"]["glass"] = serde_json::json!({ "blur": 24, "tint": "#ffffff", "tint_opacity": 12, "shine": 60, "border": "#ffffff", "border_opacity": 40 });
+        });
+        let (w, h) = (320, 180);
+        let (flat, glass) = (draw(&plain, &a, w, h, &e, 0, None), draw(&glassy, &a, w, h, &e, 0, None));
+        let menu = rect_px(&glassy.menu.rect, w, h);
+        let d = diff(&flat, &glass);
+        assert!(!d.is_empty() && d.iter().all(|&(x, y)| inside(menu, x, y)), "only the menu rect differs");
+        // The baked panel and a panel drawn each frame (fading in) agree once the fade is full.
+        let animated = theme_with(|v| {
+            v["menu"]["panel"]["glass"] = serde_json::json!({ "blur": 24, "tint": "#ffffff", "tint_opacity": 12, "shine": 60, "border": "#ffffff", "border_opacity": 40 });
+            v["animation"] = serde_json::json!({ "entrance": { "style": "fade", "duration_ms": 100, "stagger_ms": 0, "easing": "linear" } });
+        });
+        let still = draw_at(&animated, &a, w, h, &e, 0, None, None);
+        let done = draw_at(&animated, &a, w, h, &e, 0, pose(5000, 0, 5000, None), None);
+        assert!(still.pixels == done.pixels);
+    }
+
+    #[test]
+    fn glass_highlight_draws_over_the_panel() {
+        let (_, a) = basic();
+        let e = app_entries();
+        let t = styled_theme("fill");
+        let g = theme_with(|v| {
+            v["background"]["image"] = serde_json::Value::Null;
+            v["menu"]["highlight"]["glass"] = serde_json::json!({ "blur": 10, "tint": "#ffffff", "tint_opacity": 20, "shine": 80, "border": "#ffffff", "border_opacity": 60 });
+        });
+        let (p, q) = (draw_at(&t, &a, 320, 180, &e, 0, None, None), draw_at(&g, &a, 320, 180, &e, 0, None, None));
+        assert!(!diff(&p, &q).is_empty());
     }
 
     #[test]
