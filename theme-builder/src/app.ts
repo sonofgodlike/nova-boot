@@ -1,6 +1,6 @@
 // Screens, panels and the live preview. Pure editing logic lives in editor.ts.
 
-import { convertVideo, isVideo } from "./video";
+import { convertVideo, isVideo, VIDEO_QUALITIES, type VideoQuality } from "./video";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ask } from "@tauri-apps/plugin-dialog";
@@ -303,13 +303,26 @@ async function setBackground(): Promise<void> {
   changed();
 }
 
+/** The size videos are converted at (an app setting, not part of the theme). */
+let videoQuality: VideoQuality = "1080p";
+
+/** Picks the size the next video is converted at; sharper sizes make larger files. */
+function videoQualityInput(): HTMLSelectElement {
+  const input = node("select");
+  for (const q of VIDEO_QUALITIES) input.add(new Option(q.label, q.id));
+  input.value = videoQuality;
+  input.title = "Size the next video is converted at. Larger is sharper on big screens but makes a bigger file.";
+  input.addEventListener("change", () => (videoQuality = input.value as VideoQuality));
+  return input;
+}
+
 /** Makes a picked video of at most 30 seconds the looping background. */
 async function setVideoBackground(s: Session, source: string): Promise<void> {
   try {
     say("Reading the video…");
     const data = await invoke<ArrayBuffer>("read_video", { source });
     const type = /\.webm$/i.test(source) ? "video/webm" : "video/mp4";
-    const bytes = await convertVideo(new Blob([data], { type }), say);
+    const bytes = await convertVideo(new Blob([data], { type }), say, videoQuality);
     const added = await invoke<AddedFile>("add_video", bytes, {
       headers: { dir: encodeURIComponent(s.dir), name: encodeURIComponent(source.replace(/^.*[\\/]/, "")) },
     });
@@ -857,6 +870,7 @@ function renderProperties(): void {
       fields.push(
         row("Image", node("span", { className: "secondary file" }, bg.image ?? "none")),
         actionButton("Set background…", setBackground),
+        row("Video quality", videoQualityInput()),
         row("Fit", selectInput(["fill", "fit", "stretch", "center"], bg.fit, (v) => (bg.fit = v as typeof bg.fit))),
         row("Colour", colourInput(bg.color, (v) => (bg.color = v))),
         row("Dim %", intInput(bg.dim, 0, 100, (v) => (bg.dim = v))),
