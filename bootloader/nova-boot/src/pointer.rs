@@ -6,6 +6,7 @@ use alloc::vec::Vec;
 use nova_core::pointer::Cursor;
 use uefi::boot::{self, ScopedProtocol};
 use uefi::proto::console::pointer::{AbsolutePointer, Pointer};
+use uefi::proto::usb::io::UsbIo;
 
 use crate::fs;
 
@@ -23,6 +24,19 @@ struct Absolute {
     /// The last position it reported: a tablet that keeps reporting the same spot must not
     /// pull the pointer back from where a mouse moved it.
     last: Option<(u64, u64)>,
+}
+
+/// Most USB device handles asked to connect their drivers.
+const MAX_USB: usize = 64;
+
+/// Some firmware (OVMF, for one) connects only the USB devices the console needs, which leaves
+/// mice and tablets without a driver and so without a pointer protocol. Connecting the drivers
+/// of the USB devices that are already there starts them. Errors (already started, no driver)
+/// are ignored.
+fn connect_usb_devices() {
+    for handle in boot::find_handles::<UsbIo>().unwrap_or_default().into_iter().take(MAX_USB) {
+        let _ = boot::connect_controller(handle, &[], None, true);
+    }
 }
 
 /// What one poll found.
@@ -43,6 +57,7 @@ impl Pointers {
     /// Opens every pointer device and resets it once (errors ignored) for a `w` x `h` screen.
     /// `None` when the firmware has none, so nothing about the menu changes.
     pub fn open(w: u32, h: u32) -> Option<Pointers> {
+        connect_usb_devices();
         let mut relative = Vec::new();
         for handle in boot::find_handles::<Pointer>().unwrap_or_default().into_iter().take(MAX_DEVICES) {
             if let Ok(mut device) = fs::open::<Pointer>(handle) {
