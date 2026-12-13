@@ -14,3 +14,5 @@ pub mod effects;
 pub mod scene;
 pub mod par;
 pub mod widgets;
+#[cfg(test)]
+mod testjpeg;

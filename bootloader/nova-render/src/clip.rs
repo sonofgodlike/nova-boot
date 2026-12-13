@@ -2,6 +2,7 @@
 
 use crate::assets::placement;
 use crate::canvas::Canvas;
+use crate::par::{run_parts, Parallel, Serial};
 use crate::theme::{Fit, Rgb};
 use alloc::vec::Vec;
 
@@ -46,6 +47,11 @@ fn pack(c: Rgb) -> u32 {
 /// same source row as the one above is copied from it, and an unscaled row is copied straight
 /// from the frame.
 pub fn draw_clip(out: &mut Canvas, clip: &Clip, time_ms: u32, fit: Fit, fallback: Rgb) {
+    draw_clip_par(out, clip, time_ms, fit, fallback, &Serial);
+}
+
+/// [`draw_clip`] in row bands, one per worker of `par`; the same pixels.
+pub fn draw_clip_par(out: &mut Canvas, clip: &Clip, time_ms: u32, fit: Fit, fallback: Rgb, par: &dyn Parallel) {
     let (cw, ch) = (out.width as usize, out.height as usize);
     if cw == 0 || ch == 0 || out.pixels.len() < cw * ch {
         return;
@@ -74,32 +80,45 @@ pub fn draw_clip(out: &mut Canvas, clip: &Clip, time_ms: u32, fit: Fit, fallback
     } else {
         (x0..x1).map(|x| (((2 * (x as i64 - ax) + 1) * iw as i64 / (2 * dw)) as usize).min(iw - 1) as u32).collect()
     };
-    let mut last_sy = None;
-    for y in 0..ch {
-        let start = y * cw;
-        if y < y0 || y >= y1 {
-            out.pixels[start..start + cw].fill(fb);
-            continue;
-        }
-        let sy = (((2 * (y as i64 - ay) + 1) * ih as i64 / (2 * dh)) as usize).min(ih - 1);
-        if last_sy == Some(sy) {
-            out.pixels.copy_within(start - cw..start, start);
-            continue;
-        }
-        let row = &mut out.pixels[start..start + cw];
-        row[..x0].fill(fb);
-        row[x1..].fill(fb);
-        let src = &frame[sy * iw..sy * iw + iw];
-        if unscaled_x {
-            let sx = (x0 as i64 - ax) as usize;
-            row[x0..x1].copy_from_slice(&src[sx..sx + (x1 - x0)]);
-        } else {
-            for (d, &m) in row[x0..x1].iter_mut().zip(&xmap) {
-                *d = src[m as usize];
-            }
-        }
-        last_sy = Some(sy);
+    let bands = par.workers().clamp(1, ch);
+    let band_rows = |b: usize| (b * ch / bands, (b + 1) * ch / bands);
+    let mut pieces: Vec<&mut [u32]> = Vec::with_capacity(bands);
+    let mut rest: &mut [u32] = &mut out.pixels[..cw * ch];
+    for b in 0..bands {
+        let (r0, r1) = band_rows(b);
+        let (piece, tail) = core::mem::take(&mut rest).split_at_mut((r1 - r0) * cw);
+        pieces.push(piece);
+        rest = tail;
     }
+    run_parts(par, pieces, &|b, band| {
+        let (r0, r1) = band_rows(b);
+        let mut last_sy = None;
+        for y in r0..r1 {
+            let start = (y - r0) * cw;
+            if y < y0 || y >= y1 {
+                band[start..start + cw].fill(fb);
+                continue;
+            }
+            let sy = (((2 * (y as i64 - ay) + 1) * ih as i64 / (2 * dh)) as usize).min(ih - 1);
+            if last_sy == Some(sy) {
+                band.copy_within(start - cw..start, start);
+                continue;
+            }
+            let row = &mut band[start..start + cw];
+            row[..x0].fill(fb);
+            row[x1..].fill(fb);
+            let src = &frame[sy * iw..sy * iw + iw];
+            if unscaled_x {
+                let sx = (x0 as i64 - ax) as usize;
+                row[x0..x1].copy_from_slice(&src[sx..sx + (x1 - x0)]);
+            } else {
+                for (d, &m) in row[x0..x1].iter_mut().zip(&xmap) {
+                    *d = src[m as usize];
+                }
+            }
+            last_sy = Some(sy);
+        }
+    });
 }
 
 #[cfg(test)]
@@ -178,6 +197,26 @@ mod tests {
         // An empty canvas is left alone.
         draw(&clip(), 0, 0, 0, Fit::Fill);
         draw(&clip(), 0, 5, 0, Fit::Fit);
+    }
+
+    #[test]
+    fn row_bands_on_several_workers_draw_the_same_pixels() {
+        use crate::par::tests::Counting;
+        use core::sync::atomic::Ordering;
+        let (iw, ih) = (7u32, 5u32);
+        let pixels: Vec<u32> = (0..iw * ih).map(|i| i * 0x010203).collect();
+        let c = Clip { width: iw, height: ih, frames: vec![pixels], delays_ms: vec![100] };
+        for (w, h) in [(7, 5), (20, 9), (3, 17), (1, 1), (13, 2)] {
+            for fit in [Fit::Fill, Fit::Fit, Fit::Stretch, Fit::Center] {
+                let one = draw(&c, w, h, 0, fit);
+                let counting = Counting::new(4);
+                let mut many = Canvas::new(w, h, Rgb(99, 99, 99));
+                draw_clip_par(&mut many, &c, 0, fit, FB, &counting);
+                assert_eq!(one.pixels, many.pixels, "{w}x{h} {fit:?}");
+                assert_eq!(counting.runs.load(Ordering::Relaxed), 1);
+                assert_eq!(counting.jobs.load(Ordering::Relaxed), 4.min(h as usize));
+            }
+        }
     }
 
     /// `cargo test --release -p nova-render clip_timings -- --ignored --nocapture`.

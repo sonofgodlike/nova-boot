@@ -33,6 +33,9 @@ pub struct Assets {
     videos: BTreeMap<String, Video>,
     /// Glyphs already rasterised, so each frame does not rasterise them again.
     glyphs: RefCell<GlyphCache>,
+    /// Spreads drawing the moving background over the CPU's cores; [`Serial`](crate::par::Serial)
+    /// unless [`set_parallel`](Self::set_parallel) says otherwise.
+    parallel: &'static dyn crate::par::Parallel,
 }
 
 /// Rasterised glyphs by font family, then by (size, glyph index): the bitmap's width and its
@@ -71,7 +74,7 @@ impl Assets {
 
     /// [`load`](Self::load) with a reader that can also say a file was too big to read.
     pub fn load_checked(theme: &Theme, read: &dyn Fn(&str) -> Result<Vec<u8>, Unread>) -> (Assets, Vec<Problem>) {
-        let mut assets = Assets { fonts: BTreeMap::new(), images: BTreeMap::new(), clips: BTreeMap::new(), videos: BTreeMap::new(), glyphs: RefCell::default() };
+        let mut assets = Assets { fonts: BTreeMap::new(), images: BTreeMap::new(), clips: BTreeMap::new(), videos: BTreeMap::new(), glyphs: RefCell::default(), parallel: &crate::par::Serial };
         let mut problems = Vec::new();
         let mut problem = |path: String, message: String| problems.push(Problem { path, message });
 
@@ -115,7 +118,7 @@ impl Assets {
             let result = match read(name) {
                 Err(Unread::Missing) => Err(format!("image file \"{name}\" not found")),
                 Err(Unread::TooBig(n)) => Err(format!("cannot load image \"{name}\": {}", too_big("file", n, MAX_IMAGE_BYTES))),
-                Ok(bytes) if path == "background.image" && bytes.starts_with(crate::video::MAGIC) => match Video::parse(bytes) {
+                Ok(bytes) if path == "background.image" && crate::video::is_video(&bytes) => match Video::parse(bytes) {
                     Ok(video) => {
                         let still = Image { width: video.width, height: video.height, rgba: video.rgba() };
                         assets.videos.insert(name.clone(), video);
@@ -159,6 +162,11 @@ impl Assets {
         }
     }
 
+    /// Draws the moving background with `parallel` (the bootloader's cores) from now on.
+    pub fn set_parallel(&mut self, parallel: &'static dyn crate::par::Parallel) {
+        self.parallel = parallel;
+    }
+
     pub fn has_font(&self, family: &str) -> bool {
         self.fonts.contains_key(family)
     }
@@ -182,7 +190,7 @@ impl Assets {
     /// Draws the moving background `name` as it looks at `time_ms`, dimmed by `dim` percent.
     pub fn draw_moving(&self, out: &mut crate::canvas::Canvas, name: &str, time_ms: u32, fit: Fit, fallback: Rgb, dim: u8) {
         if let Some(clip) = self.clips.get(name) {
-            crate::clip::draw_clip(out, clip, time_ms, fit, fallback);
+            crate::clip::draw_clip_par(out, clip, time_ms, fit, fallback, self.parallel);
             let all = crate::canvas::PxRect { x: 0, y: 0, w: out.width as i32, h: out.height as i32 };
             out.fill_rect(all, Rgb(0, 0, 0), dim);
         } else if let Some(video) = self.videos.get(name) {
@@ -190,7 +198,7 @@ impl Assets {
             let keep = 255 - crate::canvas::opacity_to_alpha(dim) as u32;
             let dimmed = |v: u8| ((v as u32 * keep + 127) / 255) as u8;
             let around = Rgb(dimmed(fallback.0), dimmed(fallback.1), dimmed(fallback.2));
-            video.with_frame(time_ms, dim, |frame| crate::clip::draw_clip(out, frame, 0, fit, around));
+            video.with_frame(time_ms, dim, self.parallel, |frame| crate::clip::draw_clip_par(out, frame, 0, fit, around, self.parallel));
         }
     }
 
@@ -768,6 +776,25 @@ mod tests {
         let rgba = a.image("rgba2x2.png").unwrap();
         assert_eq!(rgba.rgba, [255, 0, 0, 255, 0, 255, 0, 128, 0, 0, 255, 0, 255, 255, 255, 64]);
         assert!(a.image("nope.png").is_none());
+    }
+
+    #[test]
+    fn striped_video_background_draws_through_the_parallel_set() {
+        use crate::par::tests::Counting;
+        use crate::video::tests::{nvid2, strips_of};
+        use core::sync::atomic::Ordering;
+        let t = theme("v.nvid", &[]);
+        let video = nvid2(32, 32, 100, 4, &[strips_of(32, 32, 4, 0), strips_of(32, 32, 4, 50)]);
+        let read = |name: &str| if name == "v.nvid" { Some(video.clone()) } else { fixture(name) };
+        let (mut a, problems) = Assets::load(&t, &read);
+        assert_eq!(problems, []);
+        assert!(a.moves("v.nvid"));
+        let counting: &'static Counting = Box::leak(Box::new(Counting::new(2)));
+        a.set_parallel(counting);
+        let mut c = Canvas::new(64, 64, BLACK);
+        a.draw_moving(&mut c, "v.nvid", 100, Fit::Fill, BLACK, 0);
+        // Strips decoded, then dimmed, then scaled: three runs.
+        assert_eq!(counting.runs.load(Ordering::Relaxed), 3);
     }
 
     #[test]
