@@ -75,7 +75,7 @@ pub struct PreviewCache {
 }
 
 fn assets_key(theme: &Theme, dir: &Path) -> AssetsKey {
-    let names = theme.fonts.iter().map(|f| &f.file).chain(&theme.background.image).chain(theme.icons.values());
+    let names = theme.fonts.iter().map(|f| &f.file).chain(&theme.background.image).chain(theme.icons.values()).chain(&theme.pointer.image);
     let files = names
         .map(|name| {
             let meta = std::fs::metadata(dir.join(name)).ok();
@@ -197,6 +197,12 @@ pub fn render(
     render_at(cache, theme_json, dir, entries, selected, countdown, width, height, None, None, false).map(|r| r.rgba)
 }
 
+/// Where the preview draws the mouse pointer: the middle of the menu, when the theme has the pointer on.
+fn preview_pointer(theme: &Theme, width: u32, height: u32) -> Option<(i32, i32)> {
+    let m = nova_render::layout::rect_px(&theme.menu.rect, width, height);
+    theme.pointer.enabled.then(|| (m.x.saturating_add(m.w / 2), m.y.saturating_add(m.h / 2)))
+}
+
 /// [`render`] at a moment of the animations (`motion`; `None` draws the settled, still screen),
 /// with `clock` (hour, minute) where a text holds `{time}`, and at half size when `half`.
 #[allow(clippy::too_many_arguments)]
@@ -212,6 +218,27 @@ pub fn render_at(
     motion: Option<MotionArgs>,
     clock: Option<(u8, u8)>,
     half: bool,
+) -> Result<Rendered, Vec<PreviewProblem>> {
+    render_with_pointer(cache, theme_json, dir, entries, selected, countdown, width, height, motion, clock, half, false)
+}
+
+/// [`render_at`], also drawing the mouse pointer in the middle of the menu when `pointer` is set and
+/// the theme has it on (what the window shows; the exported picture and the boot screen draw it only
+/// where the mouse is).
+#[allow(clippy::too_many_arguments)]
+pub fn render_with_pointer(
+    cache: &mut PreviewCache,
+    theme_json: &str,
+    dir: &Path,
+    entries: &[ViewEntry],
+    selected: usize,
+    countdown: Option<u32>,
+    width: u32,
+    height: u32,
+    motion: Option<MotionArgs>,
+    clock: Option<(u8, u8)>,
+    half: bool,
+    pointer: bool,
 ) -> Result<Rendered, Vec<PreviewProblem>> {
     if !(1..=MAX_SIDE).contains(&width) || !(1..=MAX_SIDE).contains(&height) {
         return Err(whole(format!("preview size {width}x{height} must be 1 to {MAX_SIDE} pixels each way")));
@@ -233,7 +260,7 @@ pub fn render_at(
     let out = out.get_or_insert_with(|| Canvas::new(0, 0, Rgb(0, 0, 0)));
     let animator = motion.map(|m| Animator { shown_at: m.shown_at, selected, from: m.from, selected_at: m.selected_at, launched_at: m.launched_at });
     let pose = animator.zip(motion).map(|(a, m)| a.pose(&theme, m.now));
-    let view = MenuView { entries, selected, countdown, pose: pose.as_ref(), clock };
+    let view = MenuView { entries, selected, countdown, pose: pose.as_ref(), clock, focus: Default::default(), hover: None, pointer: preview_pointer(&theme, width, height).filter(|_| pointer) };
     frame.render(&theme, assets, &view, out);
     let clip = theme.background.image.as_deref().is_some_and(|name| assets.moves(name));
     let busy = animator.zip(motion).is_some_and(|(a, m)| a.busy(&theme, clip, entries.len(), m.now));
@@ -267,7 +294,7 @@ pub async fn render_preview(
     crate::files::keep_in_use(&app, &dir);
     let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
     let result = catch_unwind(AssertUnwindSafe(|| {
-        render_at(&mut cache, &theme_json, &dir, &entries, selected, countdown, width, height, motion, clock, half.unwrap_or(false))
+        render_with_pointer(&mut cache, &theme_json, &dir, &entries, selected, countdown, width, height, motion, clock, half.unwrap_or(false), true)
     }));
     match result {
         Ok(r) => r.map(|mut r| {
@@ -352,6 +379,28 @@ mod tests {
         let wrong_type = json.replace("\"size\": 12", "\"size\": \"big\"");
         let err = render(&mut cache, &wrong_type, &dir, &entries(), 0, None, 320, 180).unwrap_err();
         assert_eq!(err[0].path, "menu.size");
+    }
+
+    #[test]
+    fn preview_shows_the_pointer_at_the_menu_centre_when_on() {
+        let dir = basic_dir();
+        let json = std::fs::read_to_string(dir.join("theme.json")).unwrap();
+        let mut theme: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let mut cache = PreviewCache::default();
+        let mut draw = |enabled: bool| {
+            theme["pointer"] = serde_json::json!({ "enabled": enabled, "style": "dot", "color": "#ff0000", "size": 16 });
+            let rendered = render_with_pointer(&mut cache, &theme.to_string(), &dir, &entries(), 0, None, 320, 180, None, None, false, true).unwrap();
+            rendered.rgba
+        };
+        let (on, off) = (draw(true), draw(false));
+        assert_ne!(on, off);
+        // Without asking for the pointer (render_at: exports, golden tests) it is never drawn.
+        let plain = render(&mut cache, &theme.to_string(), &dir, &entries(), 0, None, 320, 180).unwrap();
+        assert_eq!(plain, off);
+        // The menu is at 30% / 30%, 40% x 45%: its middle is (160, 94) at 320 x 180, a red dot.
+        let at = |px: &[u8], x: usize, y: usize| px[(y * 320 + x) * 4..(y * 320 + x) * 4 + 3].to_vec();
+        assert_eq!(at(&on, 160, 94), [255, 0, 0]);
+        assert_ne!(at(&off, 160, 94), [255, 0, 0]);
     }
 
     #[test]

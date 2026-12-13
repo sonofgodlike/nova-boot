@@ -298,6 +298,7 @@ export function defaultTheme(backgroundFile: string): Theme {
     hint: null,
     icons: {},
     animation: defaultAnimation(),
+    pointer: defaultPointer(),
   };
 }
 

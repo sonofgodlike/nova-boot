@@ -45,6 +45,7 @@ describe("defaultTheme", () => {
         idle: { style: "none", period_ms: 2400, amount: 25 },
         exit: { style: "none", duration_ms: 350, easing: "ease-in-cubic" },
       },
+      pointer: { enabled: true, style: "arrow", color: "#ffffff", size: 24, image: null },
     });
   });
 
@@ -141,12 +142,14 @@ describe("mouse pointer", () => {
   });
 
   it("pointerOf gives the default for themes written before it existed, without changing them", () => {
-    const t = defaultTheme("bg.png");
+    const { pointer: _ignored, ...older } = defaultTheme("bg.png");
+    const t = older as Theme;
     const before = JSON.stringify(t);
     expect(t.pointer).toBeUndefined();
     expect(pointerOf(t)).toEqual(defaultPointer());
     expect(JSON.stringify(t)).toBe(before);
     expect(withDefaults(t).pointer).toBeUndefined();
+    expect(defaultTheme("bg.png").pointer).toEqual(defaultPointer());
   });
 
   it("keeps what a theme says and fills only what is missing", () => {

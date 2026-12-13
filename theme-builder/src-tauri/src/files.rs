@@ -557,9 +557,9 @@ pub fn vet(theme: &Theme, read: &dyn Fn(&str) -> Option<Vec<u8>>) -> Result<(), 
             })
             .collect();
         let views = [
-            MenuView { entries: &usual, selected: 0, countdown: Some(5), pose: None, clock: None },
-            MenuView { entries: &hard, selected: 15, countdown: Some(u32::MAX), pose: None, clock: None },
-            MenuView { entries: &[], selected: 0, countdown: None, pose: None, clock: None },
+            MenuView { entries: &usual, selected: 0, countdown: Some(5), pose: None, clock: None, focus: Default::default(), hover: None, pointer: None },
+            MenuView { entries: &hard, selected: 15, countdown: Some(u32::MAX), pose: None, clock: None, focus: Default::default(), hover: None, pointer: None },
+            MenuView { entries: &[], selected: 0, countdown: None, pose: None, clock: None, focus: Default::default(), hover: None, pointer: None },
         ];
         let mut out = Canvas::new(0, 0, Rgb(0, 0, 0));
         for (w, h) in VET_SIZES {
@@ -1393,7 +1393,7 @@ mod tests {
             let animator = nova_render::anim::Animator { shown_at: 0, selected: 1, from, selected_at, launched_at };
             let pose = animator.pose(&exported, now);
             let mut out = Canvas::new(0, 0, Rgb(0, 0, 0));
-            let view = MenuView { entries: &entries, selected: 1, countdown: Some(5), pose: Some(&pose), clock: Some((9, 30)) };
+            let view = MenuView { entries: &entries, selected: 1, countdown: Some(5), pose: Some(&pose), clock: Some((9, 30)), focus: Default::default(), hover: None, pointer: None };
             Frame::new(&exported, &assets, 320, 180).render(&exported, &assets, &view, &mut out);
             let boot: Vec<u8> = out.pixels.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8, 255]).collect();
             assert!(app.rgba == boot, "differs at {now} ms");
