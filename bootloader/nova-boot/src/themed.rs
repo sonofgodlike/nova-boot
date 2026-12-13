@@ -7,6 +7,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use nova_core::entries::MenuEntry;
+use nova_core::hover;
 use nova_core::menu::{Key, Menu};
 use nova_core::text::decode_text;
 use nova_render::anim::Animator;
@@ -343,7 +344,10 @@ impl Screen {
                 self.focus = widgets::next_focus(self.focus, buttons, key == Key::BackTab);
                 KeyUse::Redraw
             }
-            (Key::Enter, Focus::Button(i)) => KeyUse::Press(self.press_button(i)),
+            (Key::Enter, _) => match widgets::enter_button(self.focus, buttons) {
+                Some(i) => KeyUse::Press(self.press_button(i)),
+                None => KeyUse::Menu,
+            },
             (Key::Escape, Focus::Button(_)) => {
                 self.focus = Focus::Menu;
                 KeyUse::Redraw
@@ -398,9 +402,10 @@ impl Screen {
         }
     }
 
-    /// Polls the mouse. Moving over an entry selects it (and stops the countdown, as a key
-    /// does); over a button gives it the focus (the same focus Tab moves); a left click runs the
-    /// entry, or presses the button exactly as Enter does on a focused button (`press`). While the
+    /// Polls the mouse. Hovering an entry or a button only highlights it (the selection, the
+    /// countdown and the keyboard focus do not change); a left click runs the entry, or presses
+    /// the button as Enter does on a focused button (`press`). Nothing happens, and the pointer
+    /// stays hidden, until it has really moved. While the
     /// theme list is open the mouse works on it: hover marks a name, a click picks it, a click
     /// outside closes it. Does nothing without a mouse.
     pub fn mouse(&mut self, menu: &mut Menu, now: u64) -> MouseOutcome {
@@ -411,6 +416,7 @@ impl Screen {
         let cursor = m.pointers.cursor();
         let (x, y) = (cursor.x, cursor.y);
         let visible = cursor.visible(now);
+        let revealed = cursor.revealed();
         if visible != m.shown {
             m.shown = visible;
             out.redraw = true;
@@ -435,40 +441,21 @@ impl Screen {
             return out;
         }
         let hit = hit_test(&self.theme, w, h, self.entries.len(), menu.selected, x, y);
-        m.hover = hit;
-        let mut woke = false;
-        if polled.moved {
-            match hit {
-                Some(Hit::Entry(i)) => {
-                    self.focus = Focus::Menu;
-                    if i != menu.selected {
-                        menu.selected = i;
-                        menu.stop_countdown();
-                        woke = true;
-                    }
-                }
-                Some(Hit::Button(i)) => self.focus = Focus::Button(i),
-                None => {}
+        // Hover only highlights (view.hover); the selection, the countdown and the keyboard
+        // focus are left alone. A click activates.
+        let step = hover::step(revealed, polled.clicked, hit);
+        m.hover = step.hover;
+        match step.activate {
+            Some(Hit::Entry(i)) => {
+                self.focus = Focus::Menu;
+                menu.selected = i;
+                menu.stop_countdown();
+                out.run = Some(i);
+                self.key_pressed(now);
             }
-        }
-        if polled.clicked {
-            match hit {
-                Some(Hit::Entry(i)) => {
-                    self.focus = Focus::Menu;
-                    menu.selected = i;
-                    menu.stop_countdown();
-                    out.run = Some(i);
-                    woke = true;
-                }
-                Some(Hit::Button(i)) => {
-                    self.focus = Focus::Button(i);
-                    out.press = Some(self.press_button(i));
-                }
-                None => {}
-            }
-        }
-        if woke {
-            self.key_pressed(now);
+            // The click presses that button; the keyboard focus does not move to it.
+            Some(Hit::Button(i)) => out.press = Some(self.press_button(i)),
+            None => {}
         }
         out
     }
@@ -536,6 +523,8 @@ impl Screen {
     pub fn restart(&mut self, selected: usize, now: u64) {
         self.animator = Animator::new(selected, now);
         self.launching = false;
+        // Enter after an entry returns boots the menu's entry, not a button from before.
+        self.focus = Focus::Menu;
         if let Some(m) = &mut self.mouse {
             m.hover = None;
         }

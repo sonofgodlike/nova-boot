@@ -48,6 +48,16 @@ pub fn next_focus(focus: Focus, buttons: usize, back: bool) -> Focus {
     }
 }
 
+/// The button Enter presses: the one with the keyboard focus (set by Tab and Shift+Tab only;
+/// where the mouse pointer is does not matter), or `None` when the menu has the focus (Enter
+/// boots the selected entry). A focus on a button that no longer exists counts as the menu.
+pub fn enter_button(focus: Focus, buttons: usize) -> Option<usize> {
+    match focus {
+        Focus::Button(i) if i < buttons => Some(i),
+        _ => None,
+    }
+}
+
 /// What pressing a button asks the bootloader to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Press {
@@ -417,7 +427,11 @@ mod tests {
         let hovered = render(&t, &a, Focus::Menu, Some(Hit::Button(0)), Some((9, 41)));
         assert_ne!(region(&focused, b0), region(&drawn, b0));
         assert_eq!(region(&focused, b1), region(&drawn, b1));
-        assert!(focused.pixels == hovered.pixels);
+        // Hovering gives the button the same look, but leaves the menu highlight alone; keyboard
+        // focus on a button dims the highlight (Enter will not boot the entry).
+        assert_eq!(region(&focused, b0), region(&hovered, b0));
+        assert_eq!(region(&hovered, menu), region(&drawn, menu));
+        assert_ne!(region(&focused, menu), region(&drawn, menu));
         let second = render(&t, &a, Focus::Button(1), None, Some((9, 41)));
         assert_eq!(region(&second, b0), region(&drawn, b0));
         assert_ne!(region(&second, b1), region(&drawn, b1));
@@ -452,6 +466,13 @@ mod tests {
         let mut full = Canvas::new(320, 180, Rgb(0, 0, 0));
         draw_buttons(&mut full, &t, &a, &view, 255);
         assert_ne!(half, region(&full, button_rects(&t, 320, 180)[0]));
+    }
+
+    #[test]
+    fn enter_presses_only_the_keyboard_focused_button() {
+        assert_eq!(enter_button(Focus::Menu, 3), None);
+        assert_eq!(enter_button(Focus::Button(1), 3), Some(1));
+        assert_eq!(enter_button(Focus::Button(3), 3), None);
     }
 
     #[test]
