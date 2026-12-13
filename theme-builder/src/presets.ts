@@ -2,7 +2,7 @@
 // background colour and live effect and every animation; it keeps the user's fonts, background
 // image, icons and texts.
 
-import { defaultAnimation, type Animation, type Effect, type Menu, type TextEl, type Theme } from "./model";
+import { defaultAnimation, type Animation, type Button, type Effect, type Menu, type TextEl, type Theme } from "./model";
 
 type TextStyle = Pick<TextEl, "x" | "y" | "size" | "color" | "align">;
 
@@ -17,6 +17,8 @@ export interface Preset {
   /** Styles for the title, countdown and hint, used when the theme shows them. */
   text: { title: TextStyle; countdown: TextStyle; hint: TextStyle };
   animation: Animation;
+  /** Buttons (in the theme's menu font) added when the theme has none. */
+  buttons?: Omit<Button, "font">[];
 }
 
 const at = (pct: number) => ({ pct, px: 0 });
@@ -50,6 +52,19 @@ export const PRESETS: readonly Preset[] = [
       columns: 4,
     },
     text: { title: centred(22, 34, "#ffffff"), countdown: centred(82, 16, "#d8d8d8"), hint: centred(91, 14, "#a8a8a8") },
+    buttons: [
+      {
+        rect: { x: { pct: 100, px: -156 }, y: { pct: 0, px: 20 }, w: { pct: 0, px: 136 }, h: { pct: 0, px: 40 } },
+        image: null,
+        text: "Power off",
+        size: 16,
+        color: "#ffffff",
+        box: { color: "#ffffff", opacity: 18, radius: 20, padding: 8 },
+        focus_color: "#000000",
+        focus_box: { color: "#ffffff", opacity: 90, radius: 20, padding: 8 },
+        action: { kind: "poweroff" },
+      },
+    ],
     animation: motion({
       entrance: { style: "rise", duration_ms: 560, stagger_ms: 70, distance: 30, easing: "ease-out-quint" },
       highlight: { duration_ms: 280, easing: "ease-out-cubic" },
@@ -209,5 +224,6 @@ export function applyPreset(theme: Theme, preset: Preset): Theme {
     if (el) t[id] = { ...el, ...p.text[id] };
   }
   t.animation = p.animation;
+  if (p.buttons && !(t.buttons && t.buttons.length > 0)) t.buttons = p.buttons.map((b) => ({ ...b, font: t.menu.font }));
   return t;
 }
