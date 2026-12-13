@@ -7,7 +7,6 @@ use crate::layout::{place, rect_px, resolve};
 use crate::motion::{Animation, EntranceStyle, ExitStyle, HighlightStyle};
 use crate::text::{draw_text_alpha, fit_text, measure};
 use crate::theme::{Align, Box_, MenuLayout, Rgb, TextEl, Theme};
-use alloc::format;
 use alloc::string::{String, ToString};
 use serde::{Deserialize, Serialize};
 
@@ -143,11 +142,7 @@ impl Frame {
 
         let chosen = draw_menu(out, theme, assets, view, baked.is_some(), mask, &motion);
         let chrome = motion.chrome();
-        let with_time = |text: &str| match view.clock {
-            _ if !text.contains("{time}") => text.to_string(),
-            Some((hh, mm)) => text.replace("{time}", &format!("{hh:02}:{mm:02}")),
-            None => text.replace("{time}", ""),
-        };
+        let with_time = |text: &str| crate::widgets::with_time(text, view.clock);
         if let Some(el) = &theme.title {
             draw_element(out, assets, el, &with_time(&el.text), chrome);
         }
@@ -157,6 +152,8 @@ impl Frame {
         if let Some(el) = &theme.hint {
             draw_element(out, assets, el, &with_time(&el.text), chrome);
         }
+        crate::widgets::draw_labels(out, theme, assets, view, chrome);
+        crate::widgets::draw_buttons(out, theme, assets, view, chrome);
 
         if let Some(p) = motion.exit() {
             out.set_clip(None);
