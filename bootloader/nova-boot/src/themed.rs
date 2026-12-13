@@ -11,7 +11,7 @@ use nova_render::anim::Animator;
 use nova_render::assets::{Assets, Unread};
 use nova_render::canvas::Canvas;
 use nova_render::motion::EntranceStyle;
-use nova_render::scene::{Frame, MenuView, ViewEntry};
+use nova_render::scene::{hit_test, Focus, Frame, Hit, MenuView, ViewEntry};
 use nova_render::theme::{
     parse_theme, Problem, Rgb, Theme, MAX_FONT_BYTES, MAX_IMAGE_BYTES, MAX_THEME_BYTES,
 };
@@ -21,6 +21,7 @@ use uefi::{boot, runtime, Handle};
 use crate::clock::Clock;
 use crate::fs;
 use crate::gfx::Gfx;
+use crate::pointer::Pointers;
 
 const THEME_DIR: &str = "\\EFI\\nova-boot\\theme\\";
 const THEME_JSON: &str = "\\EFI\\nova-boot\\theme\\theme.json";
@@ -110,7 +111,34 @@ pub struct Screen {
     /// Hour and minute for `{time}`, and when they were read.
     time: Option<(u8, u8)>,
     time_read_at: Option<u64>,
+    /// The mouse, when the theme allows it and the firmware has one.
+    mouse: Option<Mouse>,
+    /// Which part has the focus (the menu, or a button the pointer is over).
+    focus: Focus,
+    /// The exit animation is playing: no pointer is drawn.
+    launching: bool,
 }
+
+/// The mouse pointer's devices and what it was over and showing at the last poll.
+struct Mouse {
+    pointers: Pointers,
+    hover: Option<Hit>,
+    shown: bool,
+}
+
+/// What the mouse did in one [`Screen::mouse`] poll.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct MouseOutcome {
+    /// The picture changed (pointer moved, hover changed, pointer hidden).
+    pub redraw: bool,
+    /// An entry was clicked.
+    pub run: Option<usize>,
+}
+
+/// The loop stays at frame rate this long after the pointer last moved.
+const POINTER_BUSY_MS: u64 = 120;
+/// How often the mouse is polled while nothing moves (a click is short).
+const MOUSE_POLL_MS: u64 = 30;
 
 /// Frame times while animating, written to the serial port every
 /// [`STATS_EVERY_MS`].
@@ -144,6 +172,11 @@ impl Screen {
         let prepare_us = clock.now_us().saturating_sub(start);
         let clip = theme.background.image.as_deref().is_some_and(|name| assets.moves(name));
         let now = clock.now_ms();
+        let mouse = Some(&theme.pointer).filter(|p| p.enabled).and_then(|_| Pointers::open(w, h)).map(|pointers| {
+            let (rel, abs) = pointers.counts();
+            serial_log(&format!("nova-boot: pointer: {rel} mouse, {abs} absolute device(s)"));
+            Mouse { pointers, hover: None, shown: false }
+        });
         Screen {
             theme,
             assets,
@@ -161,6 +194,88 @@ impl Screen {
             stats: Stats::default(),
             time: None,
             time_read_at: None,
+            mouse,
+            focus: Focus::Menu,
+            launching: false,
+        }
+    }
+
+    /// How long to wait between polls while nothing moves: shorter with a mouse, so a click is
+    /// not missed and the pointer starts moving quickly.
+    pub fn idle_ms(&self, normal: u64) -> u64 {
+        if self.mouse.is_some() {
+            normal.min(MOUSE_POLL_MS)
+        } else {
+            normal
+        }
+    }
+
+    /// Polls the mouse. Moving over an entry selects it (and stops the countdown, as a key
+    /// does); over a button gives it the focus; a left click runs the entry or presses the
+    /// button. Does nothing without a mouse.
+    pub fn mouse(&mut self, menu: &mut Menu, now: u64) -> MouseOutcome {
+        let mut out = MouseOutcome::default();
+        let (w, h) = self.gfx.size();
+        let Some(m) = &mut self.mouse else { return out };
+        let polled = m.pointers.poll(now);
+        let cursor = m.pointers.cursor();
+        let (x, y) = (cursor.x, cursor.y);
+        let visible = cursor.visible(now);
+        if visible != m.shown {
+            m.shown = visible;
+            out.redraw = true;
+        }
+        if !(polled.moved || polled.clicked) {
+            return out;
+        }
+        let hit = hit_test(&self.theme, w, h, self.entries.len(), menu.selected, x, y);
+        out.redraw = true;
+        m.hover = hit;
+        let mut woke = false;
+        match hit {
+            Some(Hit::Entry(i)) => {
+                self.focus = Focus::Menu;
+                if i != menu.selected {
+                    menu.selected = i;
+                    menu.stop_countdown();
+                    woke = true;
+                }
+            }
+            Some(Hit::Button(i)) => self.focus = Focus::Button(i),
+            None => {}
+        }
+        if polled.clicked {
+            match hit {
+                Some(Hit::Entry(i)) => {
+                    menu.selected = i;
+                    menu.stop_countdown();
+                    out.run = Some(i);
+                    woke = true;
+                }
+                Some(Hit::Button(i)) => self.press_button(i),
+                None => {}
+            }
+        }
+        if woke {
+            self.key_pressed(now);
+        }
+        out
+    }
+
+    /// Presses button `index` of the theme's buttons (poweroff, restart, boot an entry...).
+    /// Filled in by the buttons work; nothing happens until then.
+    pub fn press_button(&mut self, _index: usize) {}
+
+    /// Whether the pointer moved so recently that frames should keep coming at full rate.
+    fn pointer_moving(&self, now: u64) -> bool {
+        self.mouse.as_ref().is_some_and(|m| m.pointers.cursor().active_within(now, POINTER_BUSY_MS))
+    }
+
+    /// The pointer's position and what it is over, while it is shown.
+    fn pointer_view(&self, now: u64) -> (Option<(i32, i32)>, Option<Hit>) {
+        match &self.mouse {
+            Some(m) if !self.launching && m.pointers.cursor().visible(now) => (Some((m.pointers.cursor().x, m.pointers.cursor().y)), m.hover),
+            _ => (None, None),
         }
     }
 
@@ -201,6 +316,7 @@ impl Screen {
     /// Starts the exit animation (see [`exit_done`](Self::exit_done)).
     pub fn launch(&mut self, now: u64) {
         self.animator.launch(now);
+        self.launching = true;
     }
 
     /// Whether the exit animation has finished (at once without one).
@@ -212,6 +328,10 @@ impl Screen {
     /// again.
     pub fn restart(&mut self, selected: usize, now: u64) {
         self.animator = Animator::new(selected, now);
+        self.launching = false;
+        if let Some(m) = &mut self.mouse {
+            m.hover = None;
+        }
         self.animating = false;
         self.settled_on = None;
     }
@@ -230,7 +350,7 @@ impl Screen {
     pub fn tick(&mut self, menu: &Menu, now: u64, redraw: bool, whole: bool) -> Option<bool> {
         let busy = self.busy(now);
         if !(busy || redraw || self.animating) {
-            return Some(false);
+            return Some(self.pointer_moving(now));
         }
         if whole {
             self.gfx.invalidate();
@@ -238,7 +358,8 @@ impl Screen {
         let started = self.clock.now_us();
         let pose = self.animator.pose(&self.theme, now);
         let clock = self.wall_clock(now);
-        let view = MenuView { entries: &self.entries, selected: menu.selected, countdown: menu.countdown, pose: Some(&pose), clock, focus: Default::default(), hover: None, pointer: None };
+        let (pointer, hover) = self.pointer_view(now);
+        let view = MenuView { entries: &self.entries, selected: menu.selected, countdown: menu.countdown, pose: Some(&pose), clock, focus: self.focus, hover, pointer };
         self.frame.render(&self.theme, &self.assets, &view, &mut self.out);
         let rendered = self.clock.now_us();
         if !self.gfx.present(&mut self.out) {
@@ -281,7 +402,7 @@ impl Screen {
             self.settled_on = Some(menu.selected);
         }
         self.animating = busy;
-        Some(busy)
+        Some(busy || self.pointer_moving(now))
     }
 
     /// Hour and minute from the firmware's clock, read at most once a second;

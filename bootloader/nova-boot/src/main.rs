@@ -13,6 +13,7 @@ mod console;
 mod fs;
 mod gfx;
 mod launch;
+mod pointer;
 mod themed;
 
 use alloc::format;
@@ -95,6 +96,14 @@ fn main() -> Status {
                 }
             }
         }
+        // The mouse: hover selects, a click on an entry runs it.
+        if run_now.is_none() {
+            if let Some(s) = &mut screen {
+                let m = s.mouse(&mut menu, frame_start);
+                redraw |= m.redraw;
+                run_now = m.run;
+            }
+        }
         // The countdown follows the clock, however long frames take.
         let mut whole = false;
         while run_now.is_none() && frame_start >= next_second {
@@ -152,7 +161,7 @@ fn main() -> Status {
             let spent = clock.now_ms().saturating_sub(frame_start);
             clock.wait(FRAME_MS.saturating_sub(spent));
         } else {
-            clock.wait(POLL_MS);
+            clock.wait(screen.as_ref().map_or(POLL_MS, |s| s.idle_ms(POLL_MS)));
         }
     }
 }
