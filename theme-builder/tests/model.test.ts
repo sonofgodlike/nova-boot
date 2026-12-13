@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { defaultAnimation, defaultEntries, defaultTheme, EASINGS, LIMITS, MOTION_LIMITS, PREVIEW_SIZES, withDefaults, type Theme } from "../src/model";
+import { defaultAnimation, defaultEntries, defaultPointer, defaultTheme, pointerOf, EASINGS, LIMITS, MOTION_LIMITS, POINTER_LIMITS, PREVIEW_SIZES, withDefaults, type Theme } from "../src/model";
 import { expectFixture, fixture } from "./fixture";
 
 const pct = (p: number) => ({ pct: p, px: 0 });
@@ -125,5 +125,34 @@ describe("preview defaults", () => {
     const entries = defaultEntries();
     expect(entries.map((e) => e.title)).toEqual(["CachyOS", "Windows Boot Manager", "Firmware settings", "Reboot"]);
     for (const e of entries) expect(LIMITS.iconClasses).toContain(e.icon);
+  });
+});
+
+describe("mouse pointer", () => {
+  it("defaults to an arrow, white, 24 px, on, no image (as theme.rs)", () => {
+    expect(defaultPointer()).toEqual({ enabled: true, style: "arrow", color: "#ffffff", size: 24, image: null });
+    const p = defaultPointer();
+    expect(p.size).toBeGreaterThanOrEqual(POINTER_LIMITS.min);
+    expect(p.size).toBeLessThanOrEqual(POINTER_LIMITS.max);
+  });
+
+  it("limits are the ones in theme.rs", () => {
+    expect([POINTER_LIMITS.min, POINTER_LIMITS.max]).toEqual([8, 96]);
+  });
+
+  it("pointerOf gives the default for themes written before it existed, without changing them", () => {
+    const t = defaultTheme("bg.png");
+    const before = JSON.stringify(t);
+    expect(t.pointer).toBeUndefined();
+    expect(pointerOf(t)).toEqual(defaultPointer());
+    expect(JSON.stringify(t)).toBe(before);
+    expect(withDefaults(t).pointer).toBeUndefined();
+  });
+
+  it("keeps what a theme says and fills only what is missing", () => {
+    const t = { ...defaultTheme("bg.png"), pointer: { enabled: false, style: "ring", color: "#123456" } } as unknown as Theme;
+    expect(pointerOf(t)).toEqual({ enabled: false, style: "ring", color: "#123456", size: 24, image: null });
+    const own = { ...defaultTheme("bg.png"), pointer: { enabled: true, style: "dot" as const, color: "#ff0000", size: 96, image: "cursor.png" } };
+    expect(pointerOf(own)).toEqual(own.pointer);
   });
 });

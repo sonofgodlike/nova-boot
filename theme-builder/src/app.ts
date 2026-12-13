@@ -37,9 +37,11 @@ import {
 import {
   defaultEffect,
   defaultEntries,
+  pointerOf,
   EASINGS,
   LIMITS,
   MOTION_LIMITS,
+  POINTER_LIMITS,
   PREVIEW_SIZES,
   withDefaults,
   type Box,
@@ -507,6 +509,7 @@ function renderElementList(): void {
     ["countdown", "Countdown", s.theme.countdown !== null],
     ["hint", "Hint", s.theme.hint !== null],
     ["animation", "Animation", true],
+    ["pointer", "Mouse pointer", pointerOf(s.theme).enabled],
   ];
   const list = el("element-list");
   list.replaceChildren(
@@ -918,6 +921,9 @@ function renderProperties(): void {
     case "animation":
       fields.push(...animationFields(s));
       break;
+    case "pointer":
+      fields.push(...pointerFields(s));
+      break;
   }
   panel.replaceChildren(node("h2", {}, elementLabel(s.element)), ...fields, ...entryFields(s));
 }
@@ -927,6 +933,39 @@ function actionButton(text: string, action: () => Promise<void>): HTMLButtonElem
   const b = node("button", { type: "button", textContent: text });
   b.addEventListener("click", run(action));
   return b;
+}
+
+/** The mouse pointer: on/off, style, colour, size and an optional image. The preview draws it in the middle of the menu. */
+function pointerFields(s: Session): HTMLElement[] {
+  const p = (s.theme.pointer = pointerOf(s.theme));
+  const style = selectInput(["arrow", "dot", "ring"], p.style, (v) => (p.style = v as typeof p.style), ["Arrow", "Dot", "Ring"]);
+  const file = node("span", { className: "secondary file" }, p.image ?? "none");
+  const choose = actionButton("Choose image…", async () => {
+    const added = await addFile(s, "image");
+    if (!added || session !== s) return;
+    p.image = added.file;
+    renderProperties();
+    changed();
+  });
+  const remove = node("button", { type: "button", textContent: "Remove", disabled: p.image === null });
+  remove.addEventListener("click", () => {
+    p.image = null;
+    renderProperties();
+    changed();
+  });
+  return [
+    checkInput("Mouse pointer", p.enabled, (on) => {
+      p.enabled = on;
+      renderElementList();
+    }),
+    node("p", { className: "secondary" }, "Shown in the preview in the middle of the menu. It hides after 3 seconds without movement on the boot screen, and without a mouse nothing changes."),
+    row("Style", style),
+    row("Colour", colourInput(p.color, (v) => (p.color = v))),
+    row("Size", intInput(p.size, POINTER_LIMITS.min, POINTER_LIMITS.max, (v) => (p.size = v))),
+    node("h3", {}, "Image"),
+    row("File", file, choose, remove),
+    node("p", { className: "secondary" }, "An image replaces the style; its top left corner is the click point."),
+  ];
 }
 
 /** An icon class's file, with buttons to choose another and to remove it. */
@@ -946,7 +985,7 @@ function iconRow(t: Theme, iconClass: string): HTMLElement {
 }
 
 function elementLabel(id: ElementId): string {
-  return { background: "Background", menu: "Menu", icons: "Icons", title: "Title", countdown: "Countdown", hint: "Hint", animation: "Animation" }[id];
+  return { background: "Background", menu: "Menu", icons: "Icons", title: "Title", countdown: "Countdown", hint: "Hint", animation: "Animation", pointer: "Mouse pointer" }[id];
 }
 
 function textFields(s: Session, id: TextId): HTMLElement[] {
