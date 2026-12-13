@@ -143,6 +143,9 @@ pub struct Glass {
 }
 
 pub const MAX_BLUR: u8 = 64;
+/// The mouse pointer's size range in pixels.
+pub const MIN_POINTER: u16 = 8;
+pub const MAX_POINTER: u16 = 96;
 pub const MAX_BUTTONS: usize = 16;
 pub const MAX_LABELS: usize = 16;
 
@@ -453,6 +456,10 @@ pub fn validate(t: &Theme) -> Vec<Problem> {
         }
         check_file(&mut out, &format!("icons.{class}"), file);
     }
+    check_range(&mut out, "pointer.size", t.pointer.size, MIN_POINTER, MAX_POINTER);
+    if let Some(img) = &t.pointer.image {
+        check_file(&mut out, "pointer.image", img);
+    }
     out
 }
 
@@ -513,6 +520,32 @@ mod tests {
         assert_eq!(t.icons.get("windows").map(String::as_str), Some("icons/win.png"));
         // Round-trips through serde.
         assert_eq!(parse_theme(&serde_json::to_string(&t).unwrap()).unwrap(), t);
+    }
+
+    #[test]
+    fn pointer_defaults_and_checks() {
+        // Absent: the default pointer, on.
+        let t = parse(&full()).unwrap();
+        assert_eq!(t.pointer, Pointer::default());
+        assert!(t.pointer.enabled);
+        for size in [8, 24, 96] {
+            let mut v = full();
+            v["pointer"] = serde_json::json!({ "enabled": true, "style": "ring", "color": "#ff0000", "size": size });
+            assert_eq!(parse(&v).unwrap().pointer.size, size);
+        }
+        for size in [0, 7, 97, 1000] {
+            let mut v = full();
+            v["pointer"] = serde_json::json!({ "enabled": true, "color": "#ffffff", "size": size });
+            assert_eq!(paths(parse(&v)), ["pointer.size"], "{size}");
+        }
+        for image in ["../x.png", "C:/x.png", "con.png", "/abs.png", ""] {
+            let mut v = full();
+            v["pointer"] = serde_json::json!({ "enabled": true, "color": "#ffffff", "size": 24, "image": image });
+            assert_eq!(paths(parse(&v)), ["pointer.image"], "{image}");
+        }
+        let mut v = full();
+        v["pointer"] = serde_json::json!({ "enabled": false, "color": "#ffffff", "size": 24, "image": "cursor.png" });
+        assert_eq!(parse(&v).unwrap().pointer.image.as_deref(), Some("cursor.png"));
     }
 
     #[test]

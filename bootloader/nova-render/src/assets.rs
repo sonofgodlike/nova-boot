@@ -108,7 +108,8 @@ impl Assets {
         let icons = theme.icons.iter().map(|(class, name)| (format!("icons.{class}"), name));
         // Names that failed already have a problem; an image used twice is loaded (and reported) once.
         let mut failed: Vec<&String> = Vec::new();
-        for (path, name) in images.chain(icons) {
+        let pointer = theme.pointer.image.iter().map(|name| ("pointer.image".to_string(), name));
+        for (path, name) in images.chain(icons).chain(pointer) {
             if assets.images.contains_key(name.as_str()) || failed.contains(&name) {
                 continue;
             }
@@ -153,7 +154,7 @@ impl Assets {
     /// it is drawn anew every frame.
     pub fn release_background(&mut self, theme: &Theme) {
         if let Some(name) = &theme.background.image {
-            if !theme.icons.values().any(|icon| icon == name) {
+            if !theme.icons.values().any(|icon| icon == name) && theme.pointer.image.as_ref() != Some(name) {
                 self.images.remove(name);
             }
         }
