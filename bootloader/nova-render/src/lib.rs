@@ -11,6 +11,7 @@ pub mod video;
 pub mod text;
 pub mod anim;
 pub mod effects;
+pub mod glass;
 pub mod scene;
 pub mod par;
 pub mod widgets;
