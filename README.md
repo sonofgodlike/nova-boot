@@ -171,3 +171,8 @@ The built-in font is [DejaVu Sans](https://dejavu-fonts.github.io/) (its licence
 with every theme that uses it). Nova Boot is built on [uefi-rs](https://github.com/rust-osdev/uefi-rs),
 [zune-jpeg](https://github.com/etemesi254/zune-image), [ab_glyph](https://github.com/alexheretic/ab-glyph),
 [Tauri](https://tauri.app) and many other open source crates.
+
+## License
+
+Nova Boot is open source under the [MIT License](LICENSE). Use it, change it, share it, and sell themes
+made with it. The DejaVu Sans font keeps its own licence.
