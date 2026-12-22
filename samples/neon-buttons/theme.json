@@ -1,0 +1,428 @@
+{
+  "background": {
+    "color": "#07010f",
+    "dim": 0,
+    "fit": "fill",
+    "effect": {
+      "kind": "starfield",
+      "speed": 260,
+      "density": 85,
+      "colors": [
+        "#ff2bd6",
+        "#22e4ff",
+        "#a855f7"
+      ],
+      "seed": 7
+    }
+  },
+  "menu": {
+    "rect": {
+      "x": {
+        "pct": 50,
+        "px": -370
+      },
+      "y": {
+        "pct": 36,
+        "px": 0
+      },
+      "w": {
+        "pct": 0,
+        "px": 740
+      },
+      "h": {
+        "pct": 0,
+        "px": 470
+      }
+    },
+    "layout": "list",
+    "item_height": 92,
+    "spacing": 14,
+    "font": "DejaVu",
+    "size": 34,
+    "color": "#b9a8e6",
+    "selected_color": "#ffffff",
+    "highlight": {
+      "color": "#ff2bd6",
+      "opacity": 48,
+      "radius": 22,
+      "padding": 22
+    },
+    "panel": {
+      "color": "#12032b",
+      "opacity": 42,
+      "radius": 34,
+      "padding": 30,
+      "glass": {
+        "blur": 30,
+        "tint": "#7c3aed",
+        "tint_opacity": 12,
+        "shine": 18,
+        "border": "#22e4ff",
+        "border_opacity": 75
+      }
+    },
+    "icon_size": 52,
+    "show_icons": true,
+    "highlight_style": "glow",
+    "columns": 4
+  },
+  "title": {
+    "text": "NOVA // BOOT",
+    "font": "DejaVu",
+    "size": 96,
+    "color": "#22e4ff",
+    "align": "center",
+    "x": {
+      "pct": 50,
+      "px": 0
+    },
+    "y": {
+      "pct": 0,
+      "px": 150
+    }
+  },
+  "countdown": {
+    "text": "AUTO START IN %d",
+    "x": {
+      "pct": 50,
+      "px": 0
+    },
+    "y": {
+      "pct": 100,
+      "px": -170
+    },
+    "font": "DejaVu",
+    "size": 24,
+    "color": "#ff6fe4",
+    "align": "center"
+  },
+  "hint": null,
+  "animation": {
+    "speed": 100,
+    "entrance": {
+      "style": "slide",
+      "duration_ms": 520,
+      "stagger_ms": 70,
+      "distance": 120,
+      "easing": "ease-out-quint"
+    },
+    "highlight": {
+      "duration_ms": 340,
+      "easing": "ease-out-back"
+    },
+    "selected": {
+      "icon_scale": 118,
+      "duration_ms": 280,
+      "easing": "ease-out-back"
+    },
+    "idle": {
+      "style": "breathe",
+      "period_ms": 1300,
+      "amount": 30
+    },
+    "exit": {
+      "style": "fade",
+      "duration_ms": 350,
+      "easing": "ease-in-out"
+    }
+  },
+  "labels": [
+    {
+      "rect": {
+        "x": {
+          "pct": 50,
+          "px": -300
+        },
+        "y": {
+          "pct": 0,
+          "px": 292
+        },
+        "w": {
+          "pct": 0,
+          "px": 600
+        },
+        "h": {
+          "pct": 0,
+          "px": 44
+        }
+      },
+      "text": "SELECT YOUR SYSTEM",
+      "font": "DejaVu",
+      "size": 26,
+      "color": "#ff6fe4",
+      "align": "center"
+    },
+    {
+      "rect": {
+        "x": {
+          "pct": 50,
+          "px": -500
+        },
+        "y": {
+          "pct": 100,
+          "px": -110
+        },
+        "w": {
+          "pct": 0,
+          "px": 1000
+        },
+        "h": {
+          "pct": 0,
+          "px": 50
+        }
+      },
+      "text": "SYSTEM ONLINE  //  {time}",
+      "font": "DejaVu",
+      "size": 24,
+      "color": "#8b7bb8",
+      "align": "center"
+    }
+  ],
+  "buttons": [
+    {
+      "rect": {
+        "x": {
+          "pct": 0,
+          "px": 64
+        },
+        "y": {
+          "pct": 0,
+          "px": 56
+        },
+        "w": {
+          "pct": 0,
+          "px": 340
+        },
+        "h": {
+          "pct": 0,
+          "px": 78
+        }
+      },
+      "image": "images/power.png",
+      "text": "Power off",
+      "font": "DejaVu",
+      "size": 26,
+      "color": "#ffffff",
+      "box": {
+        "color": "#ff2b6d",
+        "opacity": 16,
+        "radius": 39,
+        "padding": 23,
+        "glass": {
+          "blur": 18,
+          "tint": "#ff2b6d",
+          "tint_opacity": 16,
+          "shine": 20,
+          "border": "#ff2b6d",
+          "border_opacity": 95
+        }
+      },
+      "focus_color": "#ffffff",
+      "focus_box": {
+        "color": "#ff2b6d",
+        "opacity": 45,
+        "radius": 39,
+        "padding": 23,
+        "glass": {
+          "blur": 18,
+          "tint": "#ff2b6d",
+          "tint_opacity": 35,
+          "shine": 40,
+          "border": "#ff2b6d",
+          "border_opacity": 100
+        }
+      },
+      "action": {
+        "kind": "poweroff"
+      }
+    },
+    {
+      "rect": {
+        "x": {
+          "pct": 100,
+          "px": -404
+        },
+        "y": {
+          "pct": 0,
+          "px": 56
+        },
+        "w": {
+          "pct": 0,
+          "px": 340
+        },
+        "h": {
+          "pct": 0,
+          "px": 78
+        }
+      },
+      "image": "images/restart.png",
+      "text": "Restart",
+      "font": "DejaVu",
+      "size": 26,
+      "color": "#ffffff",
+      "box": {
+        "color": "#22e4ff",
+        "opacity": 16,
+        "radius": 39,
+        "padding": 23,
+        "glass": {
+          "blur": 18,
+          "tint": "#22e4ff",
+          "tint_opacity": 16,
+          "shine": 20,
+          "border": "#22e4ff",
+          "border_opacity": 95
+        }
+      },
+      "focus_color": "#ffffff",
+      "focus_box": {
+        "color": "#22e4ff",
+        "opacity": 45,
+        "radius": 39,
+        "padding": 23,
+        "glass": {
+          "blur": 18,
+          "tint": "#22e4ff",
+          "tint_opacity": 35,
+          "shine": 40,
+          "border": "#22e4ff",
+          "border_opacity": 100
+        }
+      },
+      "action": {
+        "kind": "restart"
+      }
+    },
+    {
+      "rect": {
+        "x": {
+          "pct": 0,
+          "px": 64
+        },
+        "y": {
+          "pct": 100,
+          "px": -134
+        },
+        "w": {
+          "pct": 0,
+          "px": 340
+        },
+        "h": {
+          "pct": 0,
+          "px": 78
+        }
+      },
+      "image": "images/chip.png",
+      "text": "BIOS",
+      "font": "DejaVu",
+      "size": 26,
+      "color": "#ffffff",
+      "box": {
+        "color": "#a855f7",
+        "opacity": 16,
+        "radius": 39,
+        "padding": 23,
+        "glass": {
+          "blur": 18,
+          "tint": "#a855f7",
+          "tint_opacity": 16,
+          "shine": 20,
+          "border": "#a855f7",
+          "border_opacity": 95
+        }
+      },
+      "focus_color": "#ffffff",
+      "focus_box": {
+        "color": "#a855f7",
+        "opacity": 45,
+        "radius": 39,
+        "padding": 23,
+        "glass": {
+          "blur": 18,
+          "tint": "#a855f7",
+          "tint_opacity": 35,
+          "shine": 40,
+          "border": "#a855f7",
+          "border_opacity": 100
+        }
+      },
+      "action": {
+        "kind": "firmware"
+      }
+    },
+    {
+      "rect": {
+        "x": {
+          "pct": 100,
+          "px": -404
+        },
+        "y": {
+          "pct": 100,
+          "px": -134
+        },
+        "w": {
+          "pct": 0,
+          "px": 340
+        },
+        "h": {
+          "pct": 0,
+          "px": 78
+        }
+      },
+      "image": "images/theme.png",
+      "text": "Switch theme",
+      "font": "DejaVu",
+      "size": 26,
+      "color": "#ffffff",
+      "box": {
+        "color": "#ff2bd6",
+        "opacity": 16,
+        "radius": 39,
+        "padding": 23,
+        "glass": {
+          "blur": 18,
+          "tint": "#ff2bd6",
+          "tint_opacity": 16,
+          "shine": 20,
+          "border": "#ff2bd6",
+          "border_opacity": 95
+        }
+      },
+      "focus_color": "#ffffff",
+      "focus_box": {
+        "color": "#ff2bd6",
+        "opacity": 45,
+        "radius": 39,
+        "padding": 23,
+        "glass": {
+          "blur": 18,
+          "tint": "#ff2bd6",
+          "tint_opacity": 35,
+          "shine": 40,
+          "border": "#ff2bd6",
+          "border_opacity": 100
+        }
+      },
+      "action": {
+        "kind": "theme",
+        "next": true
+      }
+    }
+  ],
+  "version": 1,
+  "fonts": [
+    {
+      "file": "fonts/DejaVuSans.ttf",
+      "family": "DejaVu"
+    }
+  ],
+  "icons": {
+    "windows": "images/windows.png",
+    "linux": "images/linux.png",
+    "arch": "images/linux.png",
+    "cachyos": "images/linux.png",
+    "grub": "images/grub.png",
+    "firmware": "images/firmware.png",
+    "reboot": "images/reboot.png"
+  }
+}

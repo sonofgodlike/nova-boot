@@ -1,0 +1,298 @@
+{
+  "background": {
+    "image": "images/aurora.nvid",
+    "fit": "fill",
+    "color": "#050614",
+    "dim": 0
+  },
+  "menu": {
+    "rect": {
+      "x": {
+        "pct": 50,
+        "px": -350
+      },
+      "y": {
+        "pct": 37,
+        "px": 0
+      },
+      "w": {
+        "pct": 0,
+        "px": 700
+      },
+      "h": {
+        "pct": 0,
+        "px": 494
+      }
+    },
+    "layout": "list",
+    "item_height": 96,
+    "spacing": 12,
+    "font": "DejaVu",
+    "size": 34,
+    "color": "#e8e8f4",
+    "selected_color": "#ffffff",
+    "highlight": {
+      "color": "#ffffff",
+      "opacity": 0,
+      "radius": 48,
+      "padding": 21,
+      "glass": {
+        "blur": 24,
+        "tint": "#ffffff",
+        "tint_opacity": 20,
+        "shine": 32,
+        "border": "#ffffff",
+        "border_opacity": 62
+      }
+    },
+    "panel": {
+      "color": "#0b0b1c",
+      "opacity": 16,
+      "radius": 58,
+      "padding": 30,
+      "glass": {
+        "blur": 48,
+        "tint": "#ffffff",
+        "tint_opacity": 9,
+        "shine": 25,
+        "border": "#ffffff",
+        "border_opacity": 34
+      }
+    },
+    "icon_size": 56,
+    "show_icons": true,
+    "highlight_style": "pill",
+    "columns": 4
+  },
+  "title": null,
+  "countdown": {
+    "text": "Starting automatically in %d s",
+    "x": {
+      "pct": 50,
+      "px": 0
+    },
+    "y": {
+      "pct": 100,
+      "px": -148
+    },
+    "font": "DejaVu",
+    "size": 24,
+    "color": "#e6e6f6",
+    "align": "center"
+  },
+  "hint": null,
+  "animation": {
+    "speed": 100,
+    "entrance": {
+      "style": "rise",
+      "duration_ms": 650,
+      "stagger_ms": 85,
+      "distance": 46,
+      "easing": "ease-out-quint"
+    },
+    "highlight": {
+      "duration_ms": 520,
+      "easing": "ease-out-quint"
+    },
+    "selected": {
+      "icon_scale": 114,
+      "duration_ms": 380,
+      "easing": "ease-out-back"
+    },
+    "idle": {
+      "style": "none",
+      "period_ms": 2400,
+      "amount": 25
+    },
+    "exit": {
+      "style": "zoom",
+      "duration_ms": 450,
+      "easing": "ease-in-out"
+    }
+  },
+  "labels": [
+    {
+      "rect": {
+        "x": {
+          "pct": 50,
+          "px": -500
+        },
+        "y": {
+          "pct": 0,
+          "px": 70
+        },
+        "w": {
+          "pct": 0,
+          "px": 1000
+        },
+        "h": {
+          "pct": 0,
+          "px": 40
+        }
+      },
+      "text": "Choose a system to start",
+      "font": "DejaVu",
+      "size": 30,
+      "color": "#dcdcf0",
+      "align": "center"
+    },
+    {
+      "rect": {
+        "x": {
+          "pct": 50,
+          "px": -500
+        },
+        "y": {
+          "pct": 0,
+          "px": 110
+        },
+        "w": {
+          "pct": 0,
+          "px": 1000
+        },
+        "h": {
+          "pct": 0,
+          "px": 250
+        }
+      },
+      "text": "{time}",
+      "font": "DejaVu",
+      "size": 184,
+      "color": "#ffffff",
+      "align": "center"
+    }
+  ],
+  "buttons": [
+    {
+      "rect": {
+        "x": {
+          "pct": 100,
+          "px": -296
+        },
+        "y": {
+          "pct": 100,
+          "px": -108
+        },
+        "w": {
+          "pct": 0,
+          "px": 252
+        },
+        "h": {
+          "pct": 0,
+          "px": 64
+        }
+      },
+      "image": "images/power.png",
+      "text": "Power off",
+      "font": "DejaVu",
+      "size": 22,
+      "color": "#ffffff",
+      "box": {
+        "color": "#ffffff",
+        "opacity": 0,
+        "radius": 32,
+        "padding": 18,
+        "glass": {
+          "blur": 32,
+          "tint": "#ffffff",
+          "tint_opacity": 13,
+          "shine": 30,
+          "border": "#ffffff",
+          "border_opacity": 38
+        }
+      },
+      "focus_color": "#ffffff",
+      "focus_box": {
+        "color": "#ffffff",
+        "opacity": 0,
+        "radius": 32,
+        "padding": 18,
+        "glass": {
+          "blur": 32,
+          "tint": "#ffffff",
+          "tint_opacity": 28,
+          "shine": 50,
+          "border": "#ffffff",
+          "border_opacity": 60
+        }
+      },
+      "action": {
+        "kind": "poweroff"
+      }
+    },
+    {
+      "rect": {
+        "x": {
+          "pct": 0,
+          "px": 44
+        },
+        "y": {
+          "pct": 100,
+          "px": -108
+        },
+        "w": {
+          "pct": 0,
+          "px": 296
+        },
+        "h": {
+          "pct": 0,
+          "px": 64
+        }
+      },
+      "image": "images/theme.png",
+      "text": "Switch theme",
+      "font": "DejaVu",
+      "size": 22,
+      "color": "#ffffff",
+      "box": {
+        "color": "#ffffff",
+        "opacity": 0,
+        "radius": 32,
+        "padding": 18,
+        "glass": {
+          "blur": 32,
+          "tint": "#ffffff",
+          "tint_opacity": 13,
+          "shine": 30,
+          "border": "#ffffff",
+          "border_opacity": 38
+        }
+      },
+      "focus_color": "#ffffff",
+      "focus_box": {
+        "color": "#ffffff",
+        "opacity": 0,
+        "radius": 32,
+        "padding": 18,
+        "glass": {
+          "blur": 32,
+          "tint": "#ffffff",
+          "tint_opacity": 28,
+          "shine": 50,
+          "border": "#ffffff",
+          "border_opacity": 60
+        }
+      },
+      "action": {
+        "kind": "theme",
+        "next": true
+      }
+    }
+  ],
+  "version": 1,
+  "fonts": [
+    {
+      "file": "fonts/DejaVuSans.ttf",
+      "family": "DejaVu"
+    }
+  ],
+  "icons": {
+    "windows": "images/windows.png",
+    "linux": "images/linux.png",
+    "arch": "images/linux.png",
+    "cachyos": "images/linux.png",
+    "grub": "images/grub.png",
+    "firmware": "images/firmware.png",
+    "reboot": "images/reboot.png"
+  }
+}
